@@ -149,3 +149,23 @@ fn maybe_signed(rng: &mut Rng, max: u64) -> Option<Decimal> {
     let d = rng.dec(max);
     Some(if rng.below(2) == 0 { d } else { -d })
 }
+
+#[test]
+fn no_move_alert_names_the_address_or_the_account_value() {
+    let value = account_value();
+    let mut rng = Rng(0x6a09_e667_f3bc_c908);
+    for _ in 0..300 {
+        let moves: Vec<galata_watcher::moves::Move> = (0..rng.below(5) + 1)
+            .map(|i| galata_watcher::moves::Move {
+                market: ["BTC", "ETH", "xyz:NVDA", "SOL", "HYPE"][i as usize].into(),
+                from: rng.dec(100_000),
+                to: rng.dec(100_000),
+            })
+            .collect();
+        let a = galata_watcher::moves::alert(&moves, 1_795_000_000_000);
+        for t in [a.text.as_str(), a.html.as_deref().unwrap()] {
+            assert!(!t.to_lowercase().contains(&ME[2..]), "{t}");
+            assert!(!t.contains(&value), "{t} contains the account value {value}");
+        }
+    }
+}

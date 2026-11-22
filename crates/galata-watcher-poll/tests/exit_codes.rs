@@ -217,7 +217,7 @@ fn a_due_summary_prints_one_alert_and_exits_0_then_3() {
 
 #[test]
 fn two_modes_together_exit_2() {
-    for modes in [["--digest", "--pnl"], ["--pnl", "--markets"], ["--digest", "--markets"]] {
+    for modes in [["--digest", "--pnl"], ["--pnl", "--markets"], ["--digest", "--markets"], ["--markets", "--moves"]] {
         let out = Command::new(env!("CARGO_BIN_EXE_galata-watcher-poll"))
             .args(["--data", "/nonexistent"])
             .args(modes)
@@ -278,4 +278,48 @@ fn a_due_market_update_prints_one_alert_and_exits_0_then_3() {
     assert!(line["id"].as_str().unwrap().starts_with("markets-"));
     assert!(line["text"].as_str().unwrap().ends_with("\nBTC 64,798.5 +0.29%"), "{line}");
     assert_eq!(poll_markets(&dir, &url), (3, String::new()), "once per slot");
+}
+
+fn poll_moves(dir: &tempfile::TempDir, url: &str) -> (i32, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_galata-watcher-poll"))
+        .args(["--data", dir.path().to_str().unwrap(), "--info-url", url, "--moves"])
+        .env_clear()
+        .output()
+        .unwrap();
+    (out.status.code().unwrap(), String::from_utf8(out.stdout).unwrap())
+}
+
+/// A venue whose one market, BTC, reads `mid`.
+fn venue_at(mid: Arc<Mutex<&'static str>>) -> impl FnMut(&Value) -> Option<Value> + Send + 'static {
+    move |req| {
+        let mid = *mid.lock().unwrap();
+        (req["type"] == "metaAndAssetCtxs").then(|| json!([{"universe": [{"name": "BTC"}]}, [{"markPx": mid, "midPx": mid}]]))
+    }
+}
+
+#[test]
+fn moves_pin_first_then_a_move_prints_one_alert_and_exits_0_then_3() {
+    let mid = Arc::new(Mutex::new("60000"));
+    let url = serve(venue_at(mid.clone()));
+    let dir = data(json!({"address": ME, "telegram_chat": "1", "watchlist": ["BTC"]}));
+
+    assert_eq!(poll_moves(&dir, &url), (3, String::new()), "pinned silently");
+    assert!(dir.path().join("moves.json").exists());
+
+    *mid.lock().unwrap() = "61800";
+    let (code, out) = poll_moves(&dir, &url);
+    assert_eq!(code, 0);
+    let line: Value = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!(line["kind"], "price_move");
+    assert_eq!(line["text"], "BTC up 3.0% to 61,800 (pinned 60,000)");
+    assert_eq!(poll_moves(&dir, &url), (3, String::new()), "measured from the new pin");
+    assert!(!dir.path().join("health.json").exists(), "the check's health is its own");
+}
+
+#[test]
+fn moves_with_the_venue_down_exit_1_and_save_nothing() {
+    let url = serve(|_| None);
+    let dir = data(json!({"address": ME, "telegram_chat": "1", "watchlist": ["BTC"]}));
+    assert_eq!(poll_moves(&dir, &url).0, 1);
+    assert!(!dir.path().join("moves.json").exists());
 }

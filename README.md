@@ -10,7 +10,8 @@ It sends a message when:
 
 - a take-profit or stop-loss order fills;
 - a position is liquidated, or comes within a set distance of liquidation;
-- a price crosses a level you set.
+- a price crosses a level you set;
+- a market on galata-desk's watchlist moves 1% (or a step you set) from where it was last pinned.
 
 It also sends a daily digest, every half hour through the day a PnL
 summary that ends with the account's last three trades, and every quarter
@@ -64,6 +65,7 @@ start within a minute.
   cron digest time --> flow send-the-digest --> galata-watcher-poll --digest --> galata-notify
   cron :00 and :30 --> flow send-the-pnl-summary --> galata-watcher-poll --pnl --> galata-notify
   cron every 15m --> flow send-the-market-update --> galata-watcher-poll --markets --> galata-notify
+  cron every 5m  --> flow send-move-alerts --> galata-watcher-poll --moves --> galata-notify
 ```
 
 **The PnL summary** gives the account's PnL over the venue's rolling 24h,
@@ -87,10 +89,19 @@ change over 24 hours, at :00, :15, :30 and :45, with the PnL summary's quiet
 hours, grace and once-per-slot record (`markets.json`). It asks the venue for
 market figures only, one question per dex.
 
+**Move alerts** read each watched market's last price every five minutes,
+day and night, with the market update's one question per dex. Each market
+has a pin in `moves.json`: its first reading pins it silently, and a reading
+`move_pct` or more from the pin is alerted and pins the market again at that
+price. The pins are the only record, so a run repeated at once finds nothing,
+and a crash between printing and saving the pins alerts the move again rather
+than losing it. They are snapshots, not candles: a spike that reverses within
+the five minutes is not seen.
+
 | Part | What it does |
 |---|---|
 | `crates/galata-watcher` | Library: config, state, fill classification, levels, near-liquidation, message text. All tested without a network. |
-| `crates/galata-watcher-poll` | One check of the account: prints new alerts, then saves state. `--digest`, `--pnl` and `--markets` make the daily digest, the half-hourly PnL summary and the quarter-hourly market update instead. |
+| `crates/galata-watcher-poll` | One check of the account: prints new alerts, then saves state. `--digest`, `--pnl`, `--markets` and `--moves` make the daily digest, the half-hourly PnL summary, the quarter-hourly market update and the five-minute move alerts instead. |
 | `crates/galata-notify` | Sends one message to Telegram and records whether it was delivered. |
 | `crates/galata-watcher-api` | Reads and writes the configuration, and lists alerts and health over HTTP. |
 | `lane/` | The [cereyan](https://github.com/sercanatalik/cereyan) project that schedules the checks and turns alerts into messages. It only spawns the binaries above. |
@@ -166,6 +177,10 @@ update lists, in order, at most 40: `BTC`, or `dex:TICKER` on a builder dex.
 galata-desk writes its own watchlist here whenever it changes. `market_update`
 switches the update on or off; it is on when left out, and nothing is sent
 while the watchlist is empty.
+
+**Move alerts.** `move_alerts` switches move alerts on or off for every
+market in the `watchlist`; it is on when left out. `move_pct` is the step,
+in percent of a market's pinned price: from 0.5 to 10, 1 when left out.
 
 ## The Telegram bot
 

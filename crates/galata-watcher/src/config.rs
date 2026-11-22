@@ -16,6 +16,11 @@ pub const NEAR_LIQ_MIN: Decimal = Decimal::from_parts(2, 0, 0, false, 0);
 pub const NEAR_LIQ_MAX: Decimal = Decimal::from_parts(50, 0, 0, false, 0);
 pub const NEAR_LIQ_DEFAULT: Decimal = Decimal::from_parts(15, 0, 0, false, 0);
 
+/// The allowed range for the move-alert step, in percent.
+pub const MOVE_MIN: Decimal = Decimal::from_parts(5, 0, 0, false, 1);
+pub const MOVE_MAX: Decimal = Decimal::from_parts(10, 0, 0, false, 0);
+pub const MOVE_DEFAULT: Decimal = Decimal::from_parts(1, 0, 0, false, 0);
+
 /// The most markets the watchlist holds: galata-desk's own limit.
 pub const WATCHLIST_MAX: usize = 40;
 
@@ -119,12 +124,23 @@ pub struct Config {
     /// galata-desk writes its own watchlist here.
     #[serde(default)]
     pub watchlist: Vec<String>,
+    /// Alerts when a watched market moves `move_pct` from its pinned price.
+    /// On unless set to `false`.
+    #[serde(default = "on")]
+    pub move_alerts: bool,
+    /// The move, in percent of the pinned price, that is alerted.
+    #[serde(default = "move_default", with = "rust_decimal::serde::str")]
+    pub move_pct: Decimal,
     #[serde(default)]
     pub levels: Vec<Level>,
 }
 
 fn on() -> bool {
     true
+}
+
+fn move_default() -> Decimal {
+    MOVE_DEFAULT
 }
 
 /// `true` or `false`. A `config.json` saved by an earlier watcher holds a
@@ -170,6 +186,8 @@ const TOP_KEYS: &[&str] = &[
     "pnl_summary",
     "market_update",
     "watchlist",
+    "move_alerts",
+    "move_pct",
     "levels",
 ];
 const LEVEL_KEYS: &[&str] = &[
@@ -295,6 +313,26 @@ pub fn check(doc: &Value) -> Result<Checked, Vec<String>> {
         }
     };
 
+    let move_alerts = match obj.get("move_alerts") {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => {
+            problems.push("`move_alerts`: must be true or false".into());
+            true
+        }
+    };
+
+    let move_pct = match obj.get("move_pct") {
+        None | Some(Value::Null) => MOVE_DEFAULT,
+        Some(v) => match decimal(v) {
+            Some(d) if (MOVE_MIN..=MOVE_MAX).contains(&d) => d,
+            _ => {
+                problems.push(format!("`move_pct`: must be a number from {MOVE_MIN} to {MOVE_MAX}"));
+                MOVE_DEFAULT
+            }
+        },
+    };
+
     let mut watchlist: Vec<String> = Vec::new();
     match obj.get("watchlist") {
         None | Some(Value::Null) => {}
@@ -349,6 +387,8 @@ pub fn check(doc: &Value) -> Result<Checked, Vec<String>> {
                 pnl_summary,
                 market_update,
                 watchlist,
+                move_alerts,
+                move_pct,
                 levels,
             },
             stated,
@@ -501,6 +541,49 @@ mod tests {
         let mut earlier = saved.clone();
         earlier.as_object_mut().unwrap().remove("pnl_summary");
         assert!(serde_json::from_value::<Config>(earlier).unwrap().pnl_summary, "a config.json without it");
+    }
+
+    #[test]
+    fn the_documented_example_is_a_valid_configuration() {
+        let doc = include_str!("../../../docs/src/configuration.md");
+        let block = doc.split("```json").nth(1).and_then(|b| b.split("```").next()).unwrap();
+        let c = check(&serde_json::from_str(block).unwrap()).unwrap().config;
+        assert!(c.move_alerts);
+        assert_eq!(c.move_pct, MOVE_DEFAULT);
+    }
+
+    #[test]
+    fn move_alerts_are_a_switch_and_a_step_in_range() {
+        let doc = valid();
+        let c = check(&doc).unwrap().config;
+        assert!(c.move_alerts, "absent reads on");
+        assert_eq!(c.move_pct, MOVE_DEFAULT, "absent reads 1%");
+
+        let mut set = doc.clone();
+        set["move_alerts"] = json!(false);
+        set["move_pct"] = json!("2");
+        let c = check(&set).unwrap().config;
+        assert!(!c.move_alerts);
+        assert_eq!(c.move_pct, Decimal::from(2));
+        set["move_pct"] = json!(0.5);
+        assert_eq!(check(&set).unwrap().config.move_pct.to_string(), "0.5", "the lower bound is allowed");
+
+        for bad in [json!("0.2"), json!(15), json!("wide")] {
+            let mut d = doc.clone();
+            d["move_pct"] = bad;
+            assert_eq!(check(&d).unwrap_err(), ["`move_pct`: must be a number from 0.5 to 10"]);
+        }
+        let mut d = doc.clone();
+        d["move_alerts"] = json!("sometimes");
+        assert_eq!(check(&d).unwrap_err(), ["`move_alerts`: must be true or false"]);
+
+        let saved = serde_json::to_value(check(&doc).unwrap().config).unwrap();
+        assert_eq!(saved["move_pct"], json!("1"));
+        let mut earlier = saved.clone();
+        earlier.as_object_mut().unwrap().remove("move_alerts");
+        earlier.as_object_mut().unwrap().remove("move_pct");
+        let c = serde_json::from_value::<Config>(earlier).unwrap();
+        assert!(c.move_alerts && c.move_pct == MOVE_DEFAULT, "a config.json without them");
     }
 
     #[test]

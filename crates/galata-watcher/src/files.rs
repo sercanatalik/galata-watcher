@@ -40,6 +40,10 @@ impl Paths {
     pub fn markets(&self) -> PathBuf {
         self.root.join("markets.json")
     }
+    /// Written by the poll's moves mode only: each watched market's pin.
+    pub fn moves(&self) -> PathBuf {
+        self.root.join("moves.json")
+    }
     /// Written by the poll only: the outcome of the latest check.
     pub fn health(&self) -> PathBuf {
         self.root.join("health.json")

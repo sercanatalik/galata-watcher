@@ -19,6 +19,7 @@ sent again at once as plain text.
 | A position is liquidated | 🚨 `BTC long LIQUIDATED: 0.1 at 52,000` |
 | A position nears liquidation | ⚠️ `BTC near liquidation: mark 54,000, liquidation 52,000, 3.7% away` |
 | A price crosses a call level | 🔔 `BTC crossed below 58,000: weekly support` |
+| A watched market moves the step from its pin | ▲ `ETH up 1.3% to 3,412.5 (pinned 3,368.7)` |
 
 - **Stop alerts** (take-profit and stop-loss) have one switch for every
   ticker: `stop_alerts`.
@@ -26,6 +27,7 @@ sent again at once as plain text.
   near-liquidation distance is `near_liquidation_pct`, 2 to 50, 15 by
   default.
 - **A call level** fires once, then waits to be re-armed.
+- **A move alert** re-arms itself: see [Move alerts](#move-alerts).
 
 An alert found after the Mac was asleep or the watcher was down is sent when
 it next runs, marked `[late: happened <time>]`.
@@ -100,6 +102,30 @@ A market the venue does not list reads `n/a`. Like the PnL summary, a slot
 is sent within ten minutes of its start or not at all, and never twice.
 Nothing is sent while the watchlist is empty, and `market_update: false`
 turns it off.
+
+## Move alerts
+
+Every five minutes, day and night, the watcher reads the last price (the
+mid, or the mark where there is no mid) of each market on the watchlist and
+compares it with the price it last pinned for that market:
+
+- A market's first reading pins it, and sends nothing.
+- A reading `move_pct` (1% by default) or more from the pin, up or down,
+  sends an alert and pins the market again at that price. A steady 3% climb
+  is told as three alerts, and a 2.7% jump between two readings as one.
+- Markets that moved in the same five minutes share one message, ▲ when all
+  rose, ▼ when all fell, ↕ when mixed:
+
+```text
+↕ BTC down 1.1% to 60,350 (pinned 61,000)
+ETH up 1.3% to 3,412.5 (pinned 3,368.7)
+```
+
+Pins survive a restart, so a move made while the watcher was down is sent
+when it is back. A market taken off the watchlist forgets its pin, and so
+does every market when `move_alerts` is set to `false`; either way the next
+reading pins afresh. The readings are five minutes apart, so a spike that
+turns back within them is not seen. There are no quiet hours.
 
 ## Health
 

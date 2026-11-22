@@ -195,6 +195,43 @@ async fn a_pnl_summary_setting_that_is_not_a_switch_is_422_naming_it() {
 }
 
 #[tokio::test]
+async fn a_config_json_without_move_settings_reads_them_as_on_at_1_percent() {
+    let api = Api::new();
+    let mut doc = config();
+    doc["version"] = json!(1);
+    let mut stored = serde_json::to_value(galata_watcher::config::check(&doc).unwrap().config).unwrap();
+    stored.as_object_mut().unwrap().remove("move_alerts");
+    stored.as_object_mut().unwrap().remove("move_pct");
+    files::write_json(&api.paths.config(), &stored).unwrap();
+    let (_, _, read) = api.get("/config").await;
+    assert_eq!((read["move_alerts"].clone(), read["move_pct"].clone()), (json!(true), json!("1")));
+}
+
+#[tokio::test]
+async fn move_settings_are_written_and_read_back() {
+    let api = Api::with_config(1);
+    let mut doc = config();
+    doc["move_alerts"] = json!(false);
+    doc["move_pct"] = json!("2");
+    let (status, _, _) = api.put(Some("\"1\""), doc).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, _, read) = api.get("/config").await;
+    assert_eq!((read["move_alerts"].clone(), read["move_pct"].clone()), (json!(false), json!("2")));
+}
+
+#[tokio::test]
+async fn a_move_percentage_out_of_range_is_422_naming_it() {
+    let api = Api::with_config(1);
+    let mut doc = config();
+    doc["move_pct"] = json!("0.2");
+    let (status, _, body) = api.put(Some("\"1\""), doc).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body["problems"][0].as_str().unwrap().starts_with("`move_pct`"));
+    let (_, _, read) = api.get("/config").await;
+    assert_eq!((read["version"].clone(), read["move_pct"].clone()), (json!(1), json!("1")));
+}
+
+#[tokio::test]
 async fn the_watchlist_and_market_update_switch_are_written_and_read_back() {
     let api = Api::with_config(1);
     let (_, _, before) = api.get("/config").await;

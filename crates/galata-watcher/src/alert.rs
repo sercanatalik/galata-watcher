@@ -32,6 +32,8 @@ pub enum Kind {
     PnlSummary,
     /// The quarter-hourly market update: watched markets' prices.
     MarketUpdate,
+    /// Watched markets that moved the set step from their pinned price.
+    PriceMove,
 }
 
 impl Kind {
@@ -286,5 +288,6 @@ mod tests {
         assert_eq!(Kind::NearLiquidation.event_name(), "account.near_liquidation");
         assert_eq!(Kind::PnlSummary.event_name(), "account.pnl_summary");
         assert_eq!(Kind::MarketUpdate.event_name(), "account.market_update");
+        assert_eq!(Kind::PriceMove.event_name(), "account.price_move");
     }
 }

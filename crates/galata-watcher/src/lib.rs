@@ -13,5 +13,6 @@ pub mod pnl;
 pub mod fills;
 pub mod levels;
 pub mod markets;
+pub mod moves;
 pub mod message;
 pub mod state;

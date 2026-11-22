@@ -7,6 +7,7 @@ import pytest
 from flows import _runner
 from flows.digest import send_the_digest
 from flows.markets import send_the_market_update
+from flows.moves import send_move_alerts
 from flows.pnl import send_the_pnl_summary
 from flows.watch import watch_the_account
 
@@ -145,6 +146,29 @@ def the_market_update_runs_every_quarter_hour():
     from flows.markets import SCHEDULE
 
     assert SCHEDULE == Cron("*/15 * * * *", timezone="UTC")
+
+
+def a_move_alert_is_sent_through_the_alert_rule(tools):
+    tools.acts("galata-watcher-poll", (0, alert_line("moves-1795184220000", "price_move", "BTC up 3.0% to 61,800 (pinned 60,000)")))
+    assert send_move_alerts() == "sent"
+    [call] = tools.calls("galata-watcher-poll")
+    assert call["argv"] == ["--data", str(_runner.DATA), "--moves"]
+    sent = [c for c in tools.calls("galata-notify") if "--alert-id" in c["argv"]]
+    assert [c["argv"][c["argv"].index("--alert-id") + 1] for c in sent] == ["moves-1795184220000"]
+    assert [c["stdin"] for c in sent] == ["BTC up 3.0% to 61,800 (pinned 60,000)"]
+
+
+def no_move_sends_nothing(tools):
+    tools.acts("galata-watcher-poll", (3, ""))
+    assert send_move_alerts() == "nothing moved"
+    assert tools.calls("galata-notify") == []
+
+
+def the_move_alerts_run_every_five_minutes_day_and_night():
+    from cereyan import Cron
+    from flows.moves import SCHEDULE
+
+    assert SCHEDULE == Cron("*/5 * * * *", timezone="UTC")
 
 
 def the_rules_carry_the_guards_the_design_names():
