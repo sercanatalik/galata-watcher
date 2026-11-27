@@ -1,7 +1,7 @@
 //! galata-watcher-poll: check the account once and print what is new.
 //!
 //! ```text
-//! galata-watcher-poll --data /data [--digest | --pnl | --markets | --moves] [--info-url URL]
+//! galata-watcher-poll --data /data [--digest | --pnl | --markets | --moves | --services] [--info-url URL]
 //! ```
 //!
 //! Prints one JSON alert per line, then saves its state. Exit codes, read by
@@ -10,7 +10,7 @@
 //! | code | meaning |
 //! |---|---|
 //! | 0 | alerts printed |
-//! | 3 | nothing new (for `--digest`: no digest due; for `--pnl` and `--markets`: no slot due, or quiet hours; for `--moves`: no market moved) |
+//! | 3 | nothing new (for `--digest`: no digest due; for `--pnl` and `--markets`: no slot due, or quiet hours; for `--moves`: no market moved; for `--services`: nothing new or recovered, health unanswered short of three asks, or no `markets_url`) |
 //! | 1 | broken: the venue or the data volume failed; nothing saved but health |
 //! | 2 | bad argument or invalid configuration |
 
@@ -25,6 +25,7 @@ use galata_watcher::digest;
 use galata_watcher::markets;
 use galata_watcher::moves;
 use galata_watcher::pnl;
+use galata_watcher::services;
 use galata_watcher::files::Paths;
 
 struct Args {
@@ -33,6 +34,7 @@ struct Args {
     pnl: bool,
     markets: bool,
     moves: bool,
+    services: bool,
     info_url: Option<String>,
 }
 
@@ -42,6 +44,7 @@ fn parse_args() -> Result<Args, String> {
     let mut pnl = false;
     let mut markets = false;
     let mut moves = false;
+    let mut services = false;
     let mut info_url = None;
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
@@ -51,15 +54,16 @@ fn parse_args() -> Result<Args, String> {
             "--pnl" => pnl = true,
             "--markets" => markets = true,
             "--moves" => moves = true,
+            "--services" => services = true,
             "--info-url" => info_url = it.next(),
             "--help" | "-h" => {
-                return Err("usage: galata-watcher-poll --data DIR [--digest | --pnl | --markets | --moves] [--info-url URL]".into());
+                return Err("usage: galata-watcher-poll --data DIR [--digest | --pnl | --markets | --moves | --services] [--info-url URL]".into());
             }
             other => return Err(format!("unknown argument `{other}`")),
         }
     }
-    if [digest, pnl, markets, moves].iter().filter(|on| **on).count() > 1 {
-        return Err("--digest, --pnl, --markets and --moves are separate runs".into());
+    if [digest, pnl, markets, moves, services].iter().filter(|on| **on).count() > 1 {
+        return Err("--digest, --pnl, --markets, --moves and --services are separate runs".into());
     }
     Ok(Args {
         data: data.ok_or("--data is required")?,
@@ -67,6 +71,7 @@ fn parse_args() -> Result<Args, String> {
         pnl,
         markets,
         moves,
+        services,
         info_url,
     })
 }
@@ -102,6 +107,26 @@ async fn main() -> ExitCode {
     };
     let paths = Paths::new(&args.data);
     let now = now_ms();
+
+    // The deployment's health, from galata-markets: no venue asked. An
+    // unanswered ask is not a broken watcher: it is counted, and said after
+    // three (`add-service-health-monitoring`, design D8).
+    if args.services {
+        return match services::run(&paths, now).await {
+            Ok(None) => ExitCode::from(3),
+            Ok(Some(outcome)) => {
+                if let Err(e) = print(&outcome.alerts).and_then(|_| services::commit(&paths, &outcome)) {
+                    eprintln!("data: {e}");
+                    return ExitCode::from(1);
+                }
+                if outcome.alerts.is_empty() { ExitCode::from(3) } else { ExitCode::SUCCESS }
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                code(&e)
+            }
+        };
+    }
 
     let url = match (&args.info_url, check::load_config(&paths)) {
         (Some(u), _) => u.clone(),

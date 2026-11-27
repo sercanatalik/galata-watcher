@@ -9,6 +9,7 @@ from flows.digest import send_the_digest
 from flows.markets import send_the_market_update
 from flows.moves import send_move_alerts
 from flows.pnl import send_the_pnl_summary
+from flows.services import watch_the_services
 from flows.watch import watch_the_account
 
 from conftest import alert_line
@@ -182,3 +183,29 @@ def the_rules_carry_the_guards_the_design_names():
     assert specs["watcher_broken"]["after_consecutive"] == 3
     assert specs["watcher_ok"]["when"]["events"] == ["run.completed"]
     assert specs["watcher_ok"]["when"]["flows"] == ["watch-the-account"]
+
+
+def a_health_finding_is_sent_through_the_alert_rule(tools):
+    tools.acts("galata-watcher-poll", (0, alert_line("health-ledger:derive-xyz/held-1795790000000", "health_finding", "ledger:derive-xyz is held for a rate refusal")))
+    assert watch_the_services() == "sent"
+    [call] = tools.calls("galata-watcher-poll")
+    assert call["argv"] == ["--data", str(_runner.DATA), "--services"]
+    sent = [c for c in tools.calls("galata-notify") if "--alert-id" in c["argv"]]
+    assert [c["argv"][c["argv"].index("--alert-id") + 1] for c in sent] == ["health-ledger:derive-xyz/held-1795790000000"]
+
+
+def a_quiet_minute_of_health_sends_nothing(tools):
+    tools.acts("galata-watcher-poll", (3, ""))
+    assert watch_the_services() == "nothing to say"
+    assert tools.calls("galata-notify") == []
+
+
+def health_is_asked_every_minute_and_not_by_the_watchers_own_rule():
+    from cereyan import Cron
+    from cereyan.rules import all_rules
+    from flows.services import SCHEDULE
+
+    assert SCHEDULE == Cron("* * * * *", timezone="UTC")
+    specs = {r.name: r.spec() for r in all_rules() if r.module.startswith("flows")}
+    # An unreachable galata-markets is not a broken watcher.
+    assert specs["watcher_broken"]["when"]["flows"] == ["watch-the-account"]

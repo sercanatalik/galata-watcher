@@ -217,7 +217,7 @@ fn a_due_summary_prints_one_alert_and_exits_0_then_3() {
 
 #[test]
 fn two_modes_together_exit_2() {
-    for modes in [["--digest", "--pnl"], ["--pnl", "--markets"], ["--digest", "--markets"], ["--markets", "--moves"]] {
+    for modes in [["--digest", "--pnl"], ["--pnl", "--markets"], ["--digest", "--markets"], ["--markets", "--moves"], ["--moves", "--services"]] {
         let out = Command::new(env!("CARGO_BIN_EXE_galata-watcher-poll"))
             .args(["--data", "/nonexistent"])
             .args(modes)
@@ -322,4 +322,52 @@ fn moves_with_the_venue_down_exit_1_and_save_nothing() {
     let dir = data(json!({"address": ME, "telegram_chat": "1", "watchlist": ["BTC"]}));
     assert_eq!(poll_moves(&dir, &url).0, 1);
     assert!(!dir.path().join("moves.json").exists());
+}
+
+/// galata-markets' `/v1/health` on a free port, answering every GET with
+/// `body`. Returns its address.
+fn health(body: &'static str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf);
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(reply.as_bytes());
+        }
+    });
+    url
+}
+
+fn poll_services(dir: &tempfile::TempDir) -> (i32, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_galata-watcher-poll"))
+        .args(["--data", dir.path().to_str().unwrap(), "--services"])
+        .env_clear()
+        .output()
+        .unwrap();
+    (out.status.code().unwrap(), String::from_utf8(out.stdout).unwrap())
+}
+
+#[test]
+fn a_new_health_finding_prints_one_alert_and_exits_0_then_3() {
+    let url = health(r#"{"at_micros":1,"state":"down","services":[{"service":"ledger:derive-xyz","state":"down","findings":[{"id":"ledger:derive-xyz/not-reporting","kind":"not-reporting","observed":"ledger:derive-xyz last reported long ago","expected":"a report every 660 s"}]}]}"#);
+    let mut config = config();
+    config["markets_url"] = json!(url);
+    let dir = data(config);
+    let (code, out) = poll_services(&dir);
+    assert_eq!(code, 0, "{out}");
+    let alert: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
+    assert_eq!(alert["kind"], "health_finding");
+    assert_eq!(alert["market"], "ledger:derive-xyz");
+    assert_eq!(poll_services(&dir), (3, String::new()), "said once");
+}
+
+#[test]
+fn health_with_no_markets_url_is_quiet() {
+    let dir = data(config());
+    assert_eq!(poll_services(&dir), (3, String::new()));
 }

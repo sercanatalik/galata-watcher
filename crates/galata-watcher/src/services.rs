@@ -1,0 +1,453 @@
+//! The deployment's health, told by Telegram (`add-service-health-monitoring`,
+//! design D8; spec `service-health-alerts`).
+//!
+//! Each minute galata-markets' `/v1/health` is asked at the configuration's
+//! `markets_url`. It needs no token: galata-markets is on the tailnet only.
+//! - **A finding whose identity is new** is alerted once.
+//! - **An alerted finding that is gone** is recovered once.
+//! - **Both survive a restart**, in `services.json`. That file is written
+//!   after the alerts are printed, so a crash between the two sends one again
+//!   rather than losing it.
+//! - **Three asks in a row with no judgement** are said once, and the next
+//!   answer once. While health cannot be read, nothing is alerted or
+//!   recovered.
+//! - **More than [`BURST`] new findings at once** are one message.
+
+use std::collections::BTreeMap;
+use std::io;
+use std::time::Duration;
+
+use serde::{Deserialize, Serialize};
+
+use crate::alert::{Alert, Kind, utc};
+use crate::check::{self, CheckError};
+use crate::files::{self, Paths};
+use crate::message::{Message, bold, code, text};
+
+/// More new findings than this in one judgement are sent as one message.
+pub const BURST: usize = 5;
+/// Asks in a row with no judgement before it is said.
+pub const UNREADABLE_AFTER: u32 = 3;
+/// How long one ask may take.
+pub const ASK_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// The judgement, as galata-markets serves it: what is read of it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Judgement {
+    pub at_micros: i64,
+    pub services: Vec<ServiceHealth>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct ServiceHealth {
+    pub service: String,
+    #[serde(default)]
+    pub findings: Vec<Finding>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Finding {
+    pub id: String,
+    pub observed: String,
+    pub expected: String,
+}
+
+/// What this mode remembers between asks, in `services.json`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ServicesState {
+    /// Each finding alerted and not yet recovered, by identity.
+    #[serde(default)]
+    pub alerted: BTreeMap<String, Alerted>,
+    /// Asks in a row that got no judgement.
+    #[serde(default)]
+    pub failures: u32,
+    /// Whether "health cannot be read" is out and not yet answered.
+    #[serde(default)]
+    pub unreadable: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Alerted {
+    pub service: String,
+    pub observed: String,
+    pub at_ms: u64,
+}
+
+/// What one ask amounts to: the alerts to send, and the state to keep once
+/// they are out.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Outcome {
+    pub alerts: Vec<Alert>,
+    pub state: ServicesState,
+}
+
+fn health_alert(id: String, kind: Kind, service: &str, now_ms: u64, message: &Message) -> Alert {
+    Alert {
+        id,
+        kind,
+        market: service.to_string(),
+        side: None,
+        size: None,
+        price: None,
+        event_ms: now_ms,
+        detected_ms: now_ms,
+        late: false,
+        text: String::new(),
+        html: None,
+    }
+    .with_message(message)
+}
+
+/// One ask's result, judged against what was said before. **Pure**: the
+/// caller prints the alerts, then keeps the state.
+pub fn step(before: &ServicesState, asked: Result<Judgement, String>, now_ms: u64) -> Outcome {
+    let mut state = before.clone();
+    let mut alerts = Vec::new();
+    let judgement = match asked {
+        Ok(judgement) => judgement,
+        Err(error) => {
+            state.failures = state.failures.saturating_add(1);
+            if state.failures >= UNREADABLE_AFTER && !state.unreadable {
+                state.unreadable = true;
+                let message = Message::new()
+                    .icon("⚠️")
+                    .line(vec![bold("The deployment's health cannot be read")])
+                    .line(vec![text(format!("{UNREADABLE_AFTER} asks in a row went unanswered; the last: ")), code(error)]);
+                alerts.push(health_alert(
+                    format!("health-unreadable-{now_ms}"),
+                    Kind::HealthUnreadable,
+                    "galata-markets",
+                    now_ms,
+                    &message,
+                ));
+            }
+            return Outcome { alerts, state };
+        }
+    };
+    state.failures = 0;
+    if state.unreadable {
+        state.unreadable = false;
+        let message = Message::new()
+            .icon("✅")
+            .line(vec![bold("The deployment's health can be read again")]);
+        alerts.push(health_alert(
+            format!("health-readable-{now_ms}"),
+            Kind::HealthReadable,
+            "galata-markets",
+            now_ms,
+            &message,
+        ));
+    }
+
+    let now: BTreeMap<&str, (&str, &Finding)> = judgement
+        .services
+        .iter()
+        .flat_map(|s| s.findings.iter().map(move |f| (f.id.as_str(), (s.service.as_str(), f))))
+        .collect();
+
+    // New: in the judgement, not yet said.
+    let new: Vec<(&str, &Finding)> = now
+        .iter()
+        .filter(|(id, _)| !state.alerted.contains_key(**id))
+        .map(|(_, (service, f))| (*service, *f))
+        .collect();
+    if new.len() > BURST {
+        let message = new.iter().fold(
+            Message::new()
+                .icon("🔴")
+                .line(vec![bold(format!("{} services findings at once", new.len()))]),
+            |m, (service, f)| m.line(vec![bold(service.to_string()), text(format!(": {} (expected {})", f.observed, f.expected))]),
+        );
+        alerts.push(health_alert(
+            format!("health-burst-{now_ms}"),
+            Kind::HealthFinding,
+            "",
+            now_ms,
+            &message,
+        ));
+    } else {
+        for (service, f) in &new {
+            let message = Message::new()
+                .icon("🔴")
+                .line(vec![bold(service.to_string())])
+                .line(vec![text(f.observed.clone())])
+                .line(vec![text(format!("expected {}", f.expected))]);
+            alerts.push(health_alert(
+                format!("health-{}-{now_ms}", f.id),
+                Kind::HealthFinding,
+                service,
+                now_ms,
+                &message,
+            ));
+        }
+    }
+    for (service, f) in new {
+        state.alerted.insert(
+            f.id.clone(),
+            Alerted {
+                service: service.to_string(),
+                observed: f.observed.clone(),
+                at_ms: now_ms,
+            },
+        );
+    }
+
+    // Recovered: said, and no longer in the judgement.
+    let gone: Vec<String> = state
+        .alerted
+        .keys()
+        .filter(|id| !now.contains_key(id.as_str()))
+        .cloned()
+        .collect();
+    for id in gone {
+        let Some(said) = state.alerted.remove(&id) else {
+            continue;
+        };
+        let message = Message::new()
+            .icon("✅")
+            .line(vec![bold(format!("{} recovered", said.service))])
+            .line(vec![text(format!("No longer: {}", said.observed))])
+            .line(vec![text(format!("Said at {}", utc(said.at_ms)))]);
+        alerts.push(health_alert(
+            format!("health-recovered-{id}-{}", said.at_ms),
+            Kind::HealthRecovered,
+            &said.service,
+            now_ms,
+            &message,
+        ));
+    }
+    Outcome { alerts, state }
+}
+
+/// Ask galata-markets for the deployment's health.
+pub async fn ask(markets_url: &str) -> Result<Judgement, String> {
+    let url = format!("{}/v1/health", markets_url.trim_end_matches('/'));
+    let client = reqwest::Client::builder()
+        .timeout(ASK_TIMEOUT)
+        .build()
+        .map_err(|e| e.to_string())?;
+    let response = client.get(&url).send().await.map_err(|e| e.without_url().to_string())?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(format!("galata-markets answered {status}"));
+    }
+    response
+        .json::<Judgement>()
+        .await
+        .map_err(|e| format!("the judgement could not be read: {}", e.without_url()))
+}
+
+/// One minute's ask: `None` where no `markets_url` is configured, so the flow
+/// is quiet until it is.
+pub async fn run(paths: &Paths, now_ms: u64) -> Result<Option<Outcome>, CheckError> {
+    let config = check::load_config(paths)?;
+    let Some(url) = config.markets_url.as_deref().filter(|u| !u.is_empty()) else {
+        return Ok(None);
+    };
+    let before: ServicesState = files::read_json(&paths.services())
+        ?
+        .unwrap_or_default();
+    Ok(Some(step(&before, ask(url).await, now_ms)))
+}
+
+/// Keep what was said, once it is out.
+pub fn commit(paths: &Paths, outcome: &Outcome) -> io::Result<()> {
+    files::write_json(&paths.services(), &outcome.state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    const NOW: u64 = 1_795_790_000_000;
+
+    /// galata-markets on 127.0.0.1: one answer for every ask, which a test
+    /// changes between asks; and the asks counted.
+    struct Markets {
+        url: String,
+        answer: Arc<Mutex<(u16, String)>>,
+        asked: Arc<Mutex<u32>>,
+    }
+
+    impl Markets {
+        async fn serving(body: &str) -> Markets {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            let answer = Arc::new(Mutex::new((200, body.to_string())));
+            let asked = Arc::new(Mutex::new(0));
+            let (a, n) = (answer.clone(), asked.clone());
+            tokio::spawn(async move {
+                loop {
+                    let Ok((mut socket, _)) = listener.accept().await else { return };
+                    let mut buf = [0u8; 4096];
+                    let _ = socket.read(&mut buf).await;
+                    *n.lock().unwrap() += 1;
+                    let (status, body) = a.lock().unwrap().clone();
+                    let response = format!(
+                        "HTTP/1.1 {status} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                }
+            });
+            Markets { url, answer, asked }
+        }
+
+        fn answer(&self, status: u16, body: &str) {
+            *self.answer.lock().unwrap() = (status, body.to_string());
+        }
+    }
+
+    /// A data volume whose configuration names galata-markets at `url`.
+    fn volume(url: Option<&str>) -> (tempfile::TempDir, Paths) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut config = serde_json::json!({
+            "address": "0x00000000000000000000000000000000000000AA",
+            "telegram_chat": "12345",
+            "near_liquidation_pct": "15"
+        });
+        if let Some(url) = url {
+            config["markets_url"] = url.into();
+        }
+        std::fs::write(dir.path().join("config.json"), config.to_string()).unwrap();
+        let paths = Paths::new(dir.path());
+        (dir, paths)
+    }
+
+    /// A judgement holding these findings, each `(service, id, observed)`.
+    fn judgement(findings: &[(&str, &str, &str)]) -> String {
+        let mut services: BTreeMap<&str, Vec<serde_json::Value>> = BTreeMap::new();
+        for (service, id, observed) in findings {
+            services.entry(service).or_default().push(serde_json::json!({
+                "id": id, "kind": "k", "observed": observed, "expected": "well"
+            }));
+        }
+        serde_json::json!({
+            "at_micros": 1, "state": if findings.is_empty() { "well" } else { "warning" },
+            "services": services.into_iter().map(|(s, f)| serde_json::json!({
+                "service": s, "state": "warning", "reported_at_micros": 1, "findings": f
+            })).collect::<Vec<_>>()
+        })
+        .to_string()
+    }
+
+    const HELD: (&str, &str, &str) = (
+        "ledger:derive-xyz",
+        "ledger:derive-xyz/held",
+        "ledger:derive-xyz is held for a rate refusal until 2026-11-27 14:33:23 UTC",
+    );
+
+    /// One minute: run, print (here: return), keep.
+    async fn minute(paths: &Paths, now: u64) -> Vec<Alert> {
+        let outcome = run(paths, now).await.unwrap().expect("configured");
+        commit(paths, &outcome).unwrap();
+        outcome.alerts
+    }
+
+    #[tokio::test]
+    async fn a_minute_asks_the_health_endpoint_once_and_unconfigured_asks_nothing() {
+        let markets = Markets::serving(&judgement(&[])).await;
+        let (_dir, paths) = volume(Some(&markets.url));
+        assert!(minute(&paths, NOW).await.is_empty());
+        assert_eq!(*markets.asked.lock().unwrap(), 1);
+
+        let (_dir, quiet) = volume(None);
+        assert!(run(&quiet, NOW).await.unwrap().is_none(), "no markets_url: quiet");
+    }
+
+    #[tokio::test]
+    async fn a_held_venue_is_alerted_once_and_its_recovery_once() {
+        let markets = Markets::serving(&judgement(&[HELD])).await;
+        let (_dir, paths) = volume(Some(&markets.url));
+
+        let first = minute(&paths, NOW).await;
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].kind, Kind::HealthFinding);
+        assert_eq!(first[0].market, "ledger:derive-xyz");
+        assert!(first[0].text.contains("held for a rate refusal until 2026-11-27 14:33:23 UTC"), "{}", first[0].text);
+        assert!(first[0].html.as_deref().is_some_and(|h| h.contains("<b>")), "sent in HTML, as other alerts");
+
+        // A minute later, still held: nothing.
+        assert!(minute(&paths, NOW + 60_000).await.is_empty());
+
+        // Cleared: one recovery, naming the service and the fact.
+        markets.answer(200, &judgement(&[]));
+        let recovered = minute(&paths, NOW + 120_000).await;
+        assert_eq!(recovered.len(), 1);
+        assert_eq!(recovered[0].kind, Kind::HealthRecovered);
+        assert!(recovered[0].text.contains("ledger:derive-xyz recovered"), "{}", recovered[0].text);
+        assert!(recovered[0].text.contains("held for a rate refusal"), "{}", recovered[0].text);
+        assert!(minute(&paths, NOW + 180_000).await.is_empty(), "said once");
+    }
+
+    #[tokio::test]
+    async fn a_restart_does_not_say_a_finding_again() {
+        let markets = Markets::serving(&judgement(&[HELD])).await;
+        let (_dir, paths) = volume(Some(&markets.url));
+        assert_eq!(minute(&paths, NOW).await.len(), 1);
+        // A new process: only the data volume carries over.
+        let again = Paths::new(_dir.path());
+        assert!(minute(&again, NOW + 60_000).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_failure_between_seeing_and_keeping_says_it_again() {
+        let markets = Markets::serving(&judgement(&[HELD])).await;
+        let (_dir, paths) = volume(Some(&markets.url));
+        // Seen, and the process stopped before keeping it.
+        let lost = run(&paths, NOW).await.unwrap().unwrap();
+        assert_eq!(lost.alerts.len(), 1);
+        assert_eq!(minute(&paths, NOW + 60_000).await.len(), 1, "alerted again, not lost");
+    }
+
+    #[tokio::test]
+    async fn an_unanswering_endpoint_is_said_once_and_its_return_once() {
+        let markets = Markets::serving(&judgement(&[HELD])).await;
+        let (_dir, paths) = volume(Some(&markets.url));
+        assert_eq!(minute(&paths, NOW).await.len(), 1);
+
+        markets.answer(503, "busy");
+        assert!(minute(&paths, NOW + 60_000).await.is_empty());
+        assert!(minute(&paths, NOW + 120_000).await.is_empty());
+        let third = minute(&paths, NOW + 180_000).await;
+        assert_eq!(third.len(), 1);
+        assert_eq!(third[0].kind, Kind::HealthUnreadable);
+        assert!(third[0].text.contains("503"), "the last error: {}", third[0].text);
+        assert!(minute(&paths, NOW + 240_000).await.is_empty(), "said once");
+
+        // It answers, and the held finding has cleared meanwhile: health is
+        // readable again, and the finding recovers, compared as before.
+        markets.answer(200, &judgement(&[]));
+        let back = minute(&paths, NOW + 300_000).await;
+        let kinds: Vec<Kind> = back.iter().map(|a| a.kind).collect();
+        assert_eq!(kinds, vec![Kind::HealthReadable, Kind::HealthRecovered]);
+    }
+
+    #[tokio::test]
+    async fn a_burst_of_findings_is_one_message_listing_each() {
+        let findings: Vec<(String, String, String)> = (1..=8)
+            .map(|n| (format!("capture:v{n}"), format!("capture:v{n}/not-reporting"), format!("capture:v{n} last reported long ago")))
+            .collect();
+        let borrowed: Vec<(&str, &str, &str)> =
+            findings.iter().map(|(s, i, o)| (s.as_str(), i.as_str(), o.as_str())).collect();
+        let markets = Markets::serving(&judgement(&borrowed)).await;
+        let (_dir, paths) = volume(Some(&markets.url));
+        let sent = minute(&paths, NOW).await;
+        assert_eq!(sent.len(), 1, "one message, not eight");
+        for n in 1..=8 {
+            assert!(sent[0].text.contains(&format!("capture:v{n}")), "{}", sent[0].text);
+        }
+        // Each is remembered: none is said again.
+        assert!(minute(&paths, NOW + 60_000).await.is_empty());
+    }
+
+    #[test]
+    fn the_health_kinds_are_events_the_alert_rule_sends() {
+        assert_eq!(Kind::HealthFinding.event_name(), "account.health_finding");
+        assert_eq!(Kind::HealthRecovered.event_name(), "account.health_recovered");
+        assert_eq!(Kind::HealthUnreadable.event_name(), "account.health_unreadable");
+        assert_eq!(Kind::HealthReadable.event_name(), "account.health_readable");
+    }
+}

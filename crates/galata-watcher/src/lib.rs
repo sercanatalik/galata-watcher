@@ -14,5 +14,6 @@ pub mod fills;
 pub mod levels;
 pub mod markets;
 pub mod moves;
+pub mod services;
 pub mod message;
 pub mod state;

@@ -571,6 +571,7 @@ dependencies = [
  "futures-util",
  "galata-desk-core",
  "jiff",
+ "reqwest",
  "rust_decimal",
  "serde",
  "serde_json",

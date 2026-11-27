@@ -6,8 +6,9 @@ The watcher keeps one configuration, read and written through the [API](api.md).
 the API, and a writer's values for them are ignored. Leaving out
 `near_liquidation_pct` (2 to 50, default 15), `network`, `digest`,
 `stop_alerts`, `pnl_summary`, `market_update`, `watchlist`, `move_alerts`,
-`move_pct` (0.5 to 10, default 1) or `levels` gives
-the default. Liquidation and
+`move_pct` (0.5 to 10, default 1), `levels` or `markets_url` (galata-markets'
+address, `http://` or `https://`; without it the deployment's health is not
+asked) gives the default. Liquidation and
 near-liquidation alerts have no off switch, and a field that tries to add
 one is refused.
 
@@ -24,6 +25,7 @@ one is refused.
   "watchlist": ["BTC", "xyz:NVDA"],
   "move_alerts": true,
   "move_pct": "1",
+  "markets_url": "http://100.64.0.7:8780",
   "levels": [
     { "id": "btc-support", "market": "BTC", "price": "58000", "direction": "below", "note": "weekly support" },
     { "market": "xyz:NVDA", "price": "210", "direction": "above" }

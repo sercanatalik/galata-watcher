@@ -133,6 +133,11 @@ pub struct Config {
     pub move_pct: Decimal,
     #[serde(default)]
     pub levels: Vec<Level>,
+    /// galata-markets, on the tailnet: `http://<host>:8780`. The services
+    /// mode asks its `/v1/health` each minute, and is quiet while this is
+    /// absent (`add-service-health-monitoring`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub markets_url: Option<String>,
 }
 
 fn on() -> bool {
@@ -189,6 +194,7 @@ const TOP_KEYS: &[&str] = &[
     "move_alerts",
     "move_pct",
     "levels",
+    "markets_url",
 ];
 const LEVEL_KEYS: &[&str] = &[
     "id",
@@ -322,6 +328,16 @@ pub fn check(doc: &Value) -> Result<Checked, Vec<String>> {
         }
     };
 
+    let markets_url = match obj.get("markets_url") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(u)) if u.starts_with("http://") || u.starts_with("https://") => {
+            Some(u.trim_end_matches('/').to_string())
+        }
+        Some(_) => {
+            problems.push("`markets_url`: must be galata-markets' address, http:// or https://".into());
+            None
+        }
+    };
     let move_pct = match obj.get("move_pct") {
         None | Some(Value::Null) => MOVE_DEFAULT,
         Some(v) => match decimal(v) {
@@ -390,6 +406,7 @@ pub fn check(doc: &Value) -> Result<Checked, Vec<String>> {
                 move_alerts,
                 move_pct,
                 levels,
+                markets_url,
             },
             stated,
         })
@@ -505,6 +522,23 @@ mod tests {
             "stop_alerts": false,
             "levels": [{"id": "btc-58k", "market": "BTC", "price": "58000", "direction": "below", "note": "support"}]
         })
+    }
+
+    #[test]
+    fn markets_url_is_galata_markets_address_or_absent() {
+        assert_eq!(check(&valid()).unwrap().config.markets_url, None, "absent: the services mode is quiet");
+        let mut doc = valid();
+        doc["markets_url"] = json!("http://100.64.0.7:8780/");
+        assert_eq!(
+            check(&doc).unwrap().config.markets_url.as_deref(),
+            Some("http://100.64.0.7:8780"),
+            "kept without its trailing slash"
+        );
+        for bad in [json!("100.64.0.7:8780"), json!(8780), json!("ftp://x")] {
+            doc["markets_url"] = bad;
+            let problems = check(&doc).unwrap_err();
+            assert!(problems.iter().any(|p| p.contains("`markets_url`")), "{problems:?}");
+        }
     }
 
     #[test]

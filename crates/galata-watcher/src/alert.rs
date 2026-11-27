@@ -34,6 +34,14 @@ pub enum Kind {
     MarketUpdate,
     /// Watched markets that moved the set step from their pinned price.
     PriceMove,
+    /// A service of the deployment is unwell (`add-service-health-monitoring`).
+    HealthFinding,
+    /// A finding alerted before is no longer in the judgement.
+    HealthRecovered,
+    /// The deployment's health could not be read three asks in a row.
+    HealthUnreadable,
+    /// It can be read again.
+    HealthReadable,
 }
 
 impl Kind {

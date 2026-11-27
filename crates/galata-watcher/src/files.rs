@@ -44,6 +44,11 @@ impl Paths {
     pub fn moves(&self) -> PathBuf {
         self.root.join("moves.json")
     }
+    /// Written by the poll's services mode only: the deployment's findings
+    /// already said, and whether its health could be read.
+    pub fn services(&self) -> PathBuf {
+        self.root.join("services.json")
+    }
     /// Written by the poll only: the outcome of the latest check.
     pub fn health(&self) -> PathBuf {
         self.root.join("health.json")

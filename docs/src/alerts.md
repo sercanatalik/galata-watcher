@@ -127,6 +127,24 @@ does every market when `move_alerts` is set to `false`; either way the next
 reading pins afresh. The readings are five minutes apart, so a spike that
 turns back within them is not seen. There are no quiet hours.
 
+## The deployment's health
+
+Every minute the watcher asks galata-markets' `/v1/health`, at `markets_url`,
+how the deployment's services stand: capture, the ledgers, the jobs lane and
+the record's judge.
+- **When a finding appears**, it is sent once: which service, what was
+  observed, what was expected. Examples are a ledger not reporting, a venue
+  held for a rate refusal, a session key near its expiry, and a service
+  refused at start or restarting in a loop.
+- **When it clears**, a recovery is sent once.
+- **Across restarts:** what was said is kept, so a restart repeats nothing.
+- **Bursts:** more than five new findings at once are one message.
+
+If galata-markets does not answer three times in a row, the watcher sends
+**the deployment's health cannot be read**, once, with the last error, and
+**can be read again** when it answers. That is not **watcher broken**, below:
+the watcher is well, and galata-markets is not.
+
 ## Health
 
 If the checks fail three times in a row, the watcher sends **watcher
