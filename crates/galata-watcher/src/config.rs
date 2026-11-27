@@ -330,7 +330,17 @@ pub fn check(doc: &Value) -> Result<Checked, Vec<String>> {
 
     let markets_url = match obj.get("markets_url") {
         None | Some(Value::Null) => None,
-        Some(Value::String(u)) if u.starts_with("http://") || u.starts_with("https://") => {
+        // Parsed, not prefix-matched: a display name such as "my Mac (2)"
+        // starts with http:// just as well, and every ask would then fail.
+        Some(Value::String(u))
+            if reqwest::Url::parse(u).is_ok_and(|p| {
+                matches!(p.scheme(), "http" | "https")
+                    && p.host_str().is_some_and(|h| !h.is_empty())
+                    && p.path() == "/"
+                    && p.query().is_none()
+                    && p.fragment().is_none()
+            }) =>
+        {
             Some(u.trim_end_matches('/').to_string())
         }
         Some(_) => {
@@ -534,7 +544,17 @@ mod tests {
             Some("http://100.64.0.7:8780"),
             "kept without its trailing slash"
         );
-        for bad in [json!("100.64.0.7:8780"), json!(8780), json!("ftp://x")] {
+        doc["markets_url"] = json!("http://my-mac:8780");
+        assert!(check(&doc).is_ok(), "a tailnet name");
+        for bad in [
+            json!("100.64.0.7:8780"),
+            json!(8780),
+            json!("ftp://x"),
+            json!("http://"),
+            json!("http://my Mac (2):8780"),
+            json!("http://my-mac:8780/v1/health"),
+            json!("http://my-mac:8780/?x=1"),
+        ] {
             doc["markets_url"] = bad;
             let problems = check(&doc).unwrap_err();
             assert!(problems.iter().any(|p| p.contains("`markets_url`")), "{problems:?}");
