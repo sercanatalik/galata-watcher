@@ -17,4 +17,5 @@
 # Reference
 
 - [How it is built](architecture.md)
+- [Measured](measured.md)
 - [Development](development.md)

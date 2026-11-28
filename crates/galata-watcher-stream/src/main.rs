@@ -13,6 +13,9 @@
 //! | `{"alert": {…}}` | emits the alert as `account.<kind>` |
 //! | `{"mark": n}` | writes `n` back on standard input once it has emitted every alert printed before it |
 //!
+//! **Each alert is recorded in `alerts.jsonl` before it is printed**, for the
+//! alert history, as the minute check's are.
+//!
 //! **`stream.json` moves only on an acknowledged mark.** Each mark stands for
 //! the state as it was when it was printed: the last event handled, the fills
 //! held, the orders remembered. Acknowledged, that state is saved. A crash in
@@ -40,7 +43,7 @@ use galata_watcher::alert::Alert;
 use galata_watcher::check::{self, CheckError};
 use galata_watcher::client::{AccountRef, Client, ClientError, LiveEvent};
 use galata_watcher::config::Config;
-use galata_watcher::files::Paths;
+use galata_watcher::files::{self, Paths};
 use galata_watcher::stream::{self, StreamState};
 use serde_json::json;
 use tokio::io::AsyncBufReadExt;
@@ -141,8 +144,15 @@ impl Run {
         out.flush()
     }
 
-    /// Print the alerts, then a mark standing for the state now.
+    /// Record the alerts in `alerts.jsonl`, print them, then a mark standing
+    /// for the state now. Recorded first, as the minute check does, so the
+    /// alert history, `GET /alerts` and the digest's count hold every alert
+    /// sent. One printed again after a crash is recorded again under the same
+    /// id, which `GET /alerts` shows once.
     fn emit(&mut self, alerts: &[Alert]) -> std::io::Result<()> {
+        for a in alerts {
+            files::append_line(&self.paths.alerts(), a)?;
+        }
         for a in alerts {
             self.print(&json!({ "alert": a }))?;
         }

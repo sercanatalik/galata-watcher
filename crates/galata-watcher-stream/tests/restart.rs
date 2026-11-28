@@ -239,6 +239,14 @@ async fn a_restart_neither_misses_nor_repeats_an_event() {
     w.kill().await;
     assert_eq!(saved_last_id(dir.path()), Some(6));
 
+    // Each alert sent is in the alert history, once.
+    let history: Vec<String> = std::fs::read_to_string(dir.path().join("alerts.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap()["id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(history, ["sl-hyperliquid-main-o1", "sl-hyperliquid-main-o2", "sl-hyperliquid-main-o3"]);
+
     let asked = bus.lock().unwrap().asked.clone();
     // A first start reads history from its own time, and follows on from
     // the position history read to: nothing between the two is lost.
@@ -262,6 +270,8 @@ async fn an_alert_printed_but_not_acknowledged_is_printed_again_with_its_id() {
     let mut w = Watcher::start(dir.path());
     let (again, _) = w.alerts(1, true).await;
     assert_eq!(ids(&printed), ids(&again), "the same alert id: galata-notify sends it once");
+    let history = std::fs::read_to_string(dir.path().join("alerts.jsonl")).unwrap();
+    assert_eq!(history.lines().count(), 2, "recorded again under the same id, which GET /alerts shows once");
     w.kill().await;
 }
 
