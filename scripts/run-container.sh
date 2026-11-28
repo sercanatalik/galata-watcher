@@ -18,7 +18,10 @@
 #                                block devices, and two containers can't
 #                                attach one at once
 #   secrets                      var/secrets/<service>/, mounted at
-#                                /run/secrets in that service's container only
+#                                /run/secrets in that service's container only:
+#                                the lane's Telegram token, the API's own token,
+#                                and each one's copy of galata-markets' token
+#                                for the watcher (markets_token)
 #
 # **`exec`, so a stop reaches the service.** launchd stops a job with
 # SIGTERM. `container run` in the foreground passes it to the container's
@@ -44,13 +47,13 @@ SERVICE="${1:-}"
 
 case "$SERVICE" in
     lane)
-        SECRET=telegram_token
+        SECRETS_NEEDED=(telegram_token markets_token)
         # The image's own command: cereyan serves the lane on the
         # container's loopback only.
         ARGS=()
         ;;
     api)
-        SECRET=api_token
+        SECRETS_NEEDED=(api_token markets_token)
         # Bound to all of the container's interfaces so the published port
         # reaches it; published on the Mac's loopback only (below).
         ARGS=(galata-watcher-api --data /data --bind "0.0.0.0:$API_PORT")
@@ -77,16 +80,21 @@ fi
 container image inspect "$IMAGE" >/dev/null 2>&1 \
     || refuse "no image $IMAGE; build it with launchd/install.sh or \`container build -t $IMAGE .\`"
 [[ -d "$DATA" ]] || refuse "no data folder at $DATA (mkdir -p var/data)"
-[[ -f "$SECRETS/$SECRET" ]] || refuse "no secret file at $SECRETS/$SECRET"
-[[ -s "$SECRETS/$SECRET" ]] || refuse "the secret file $SECRETS/$SECRET is empty"
-mode="$(stat -f '%Lp' "$SECRETS/$SECRET")"
-[[ "$mode" == 600 ]] || refuse "$SECRETS/$SECRET is mode $mode; it must be 600 (chmod 600)"
-# Only this service's secret goes into its container.
-extra="$(find "$SECRETS" -mindepth 1 ! -name "$SECRET" | head -1)"
-[[ -z "$extra" ]] || refuse "$SECRETS holds more than $SECRET ($extra); only that file is mounted"
+for SECRET in "${SECRETS_NEEDED[@]}"; do
+    [[ -f "$SECRETS/$SECRET" ]] || refuse "no secret file at $SECRETS/$SECRET"
+    [[ -s "$SECRETS/$SECRET" ]] || refuse "the secret file $SECRETS/$SECRET is empty"
+    mode="$(stat -f '%Lp' "$SECRETS/$SECRET")"
+    [[ "$mode" == 600 ]] || refuse "$SECRETS/$SECRET is mode $mode; it must be 600 (chmod 600)"
+done
+# Only this service's secrets go into its container: the folder is mounted
+# whole, so anything else in it would be too.
+names=()
+for SECRET in "${SECRETS_NEEDED[@]}"; do names+=(! -name "$SECRET"); done
+extra="$(find "$SECRETS" -mindepth 1 "${names[@]}" | head -1)"
+[[ -z "$extra" ]] || refuse "$SECRETS holds more than ${SECRETS_NEEDED[*]} ($extra); only those files are mounted"
 
 if (( CHECK )); then
-    echo "ready: $NAME from $IMAGE, data $DATA, secret $SECRETS/$SECRET"
+    echo "ready: $NAME from $IMAGE, data $DATA, secrets ${SECRETS_NEEDED[*]} in $SECRETS"
     exit 0
 fi
 

@@ -11,7 +11,9 @@
 # agents restart on it. var/data (configuration, cursors, alert history) and
 # var/secrets are kept.
 #
-# It never writes the Telegram token: create var/secrets/lane/telegram_token
+# It never writes the Telegram token or galata-markets' token: create
+# var/secrets/lane/telegram_token, and the watcher's galata-markets token as
+# both var/secrets/lane/markets_token and var/secrets/api/markets_token,
 # yourself (README, "Running on a Mac with Apple container"). It creates
 # var/secrets/api/api_token if there is none, since any random value works.
 

@@ -7,19 +7,21 @@
 //! and :45, and never while the watchlist is empty or the update is
 //! switched off. A slot missed is never sent late.
 //!
-//! It asks the venue for market figures only, nothing about the account,
-//! and keeps its own `markets.json`, so it never writes another mode's state.
+//! It asks galata-markets for market figures only, nothing about any
+//! account: each market's price now from the market window, and a day ago
+//! from the tape. It keeps its own `markets.json`, so it never writes
+//! another mode's state.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::HashMap;
 use std::io;
 
-use galata_desk_core::venue::{Transport, VenueError};
 use rust_decimal::Decimal;
-use serde::Deserialize;
-use serde_json::json;
 
 use crate::alert::{Alert, Kind, amount};
 use crate::check::{self, CheckError};
+use crate::client::{Client, ClientError};
+use crate::daypnl::DAY_MS;
+use crate::source;
 use crate::config::Config;
 use crate::files::{self, Paths};
 use crate::message::{Align, Message, bold};
@@ -46,10 +48,10 @@ pub fn due(config: &Config, sent: &Sent, now_ms: u64) -> Option<Slot> {
 /// A market's price now and a day ago.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Quote {
-    /// The mid price, or the mark where the venue reports no mid: the
-    /// "last" galata-desk's tiles show.
+    /// The mid price, or the mark where there is no mid: the "last"
+    /// galata-desk's tiles show.
     pub last: Decimal,
-    /// The price 24 hours ago, where the venue gives one.
+    /// The price 24 hours ago, where the tape holds one.
     pub prev_day: Option<Decimal>,
 }
 
@@ -61,58 +63,16 @@ impl Quote {
     }
 }
 
-#[derive(Deserialize)]
-struct Universe {
-    universe: Vec<Named>,
-}
-
-#[derive(Deserialize)]
-struct Named {
-    name: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Ctx {
-    mark_px: Decimal,
-    #[serde(default)]
-    mid_px: Option<Decimal>,
-    #[serde(default)]
-    prev_day_px: Option<Decimal>,
-}
-
-/// The dex a market trades on: `xyz` for `xyz:NVDA`, empty for the main dex.
-fn dex_of(market: &str) -> &str {
-    market.split_once(':').map_or("", |(dex, _)| dex)
-}
-
-/// A quote for each of `markets` the venue lists, by market. One question
-/// per dex; a market the venue does not list is left out.
-///
-/// galata-desk-core's asset context drops the day-old price, so the watcher
-/// asks for it itself, through desk-core's `Transport`.
-pub async fn quotes<T: Transport>(transport: &T, markets: &[String]) -> Result<HashMap<String, Quote>, VenueError> {
-    let dexes: BTreeSet<&str> = markets.iter().map(|m| dex_of(m)).collect();
+/// A quote for each of `markets` galata-markets serves, by market: its
+/// price now from the market window, and with `day_ago`, its price 24 hours
+/// before `now_ms` from the tape. A market it does not serve is left out.
+pub async fn quotes(client: &Client, markets: &[String], day_ago: bool, now_ms: u64) -> Result<HashMap<String, Quote>, ClientError> {
+    let prices = source::prices(client, markets, None).await?;
     let mut out = HashMap::new();
-    for dex in dexes {
-        let bytes = transport.post(json!({ "type": "metaAndAssetCtxs", "dex": dex })).await?;
-        let (meta, ctxs): (Universe, Vec<Ctx>) = serde_json::from_slice(&bytes).map_err(|e| VenueError::Shape {
-            query: "metaAndAssetCtxs",
-            path: String::new(),
-            detail: e.to_string(),
-        })?;
-        // The two lists are in step: the nth context is the nth market's.
-        for (market, ctx) in meta.universe.into_iter().zip(ctxs) {
-            if markets.contains(&market.name) {
-                out.insert(
-                    market.name,
-                    Quote {
-                        last: ctx.mid_px.unwrap_or(ctx.mark_px),
-                        prev_day: ctx.prev_day_px,
-                    },
-                );
-            }
-        }
+    for (market, p) in prices {
+        let Some(last) = p.price.map(|s| s.value) else { continue };
+        let prev_day = if day_ago { source::close_at(client, &market, now_ms.saturating_sub(DAY_MS)).await? } else { None };
+        out.insert(market, Quote { last, prev_day });
     }
     Ok(out)
 }
@@ -150,13 +110,13 @@ pub fn text(time: &str, markets: &[String], quotes: &HashMap<String, Quote>) -> 
 }
 
 /// The update, if one is due. Saves nothing; see [`commit`].
-pub async fn run<T: Transport>(transport: &T, paths: &Paths, now_ms: u64) -> Result<Option<Outcome>, CheckError> {
+pub async fn run(galata: &check::Markets, paths: &Paths, now_ms: u64) -> Result<Option<Outcome>, CheckError> {
     let config = check::load_config(paths)?;
     let sent: Sent = files::read_json(&paths.markets())?.unwrap_or_default();
     let Some(slot) = due(&config, &sent, now_ms) else {
         return Ok(None);
     };
-    let quotes = quotes(transport, &config.watchlist).await?;
+    let quotes = quotes(&galata.client()?, &config.watchlist, true, now_ms).await?;
     let body = message(&slot.time, &config.watchlist, &quotes);
     Ok(Some(Outcome {
         alert: Alert {
@@ -171,6 +131,7 @@ pub async fn run<T: Transport>(transport: &T, paths: &Paths, now_ms: u64) -> Res
             late: false,
             text: String::new(),
             html: None,
+            account: None,
         }
         .with_message(&body),
         sent: Sent {
@@ -191,10 +152,10 @@ mod tests {
     use super::*;
     use crate::config;
     use jiff::Timestamp;
+    use serde_json::json;
 
     fn cfg(watchlist: &[&str]) -> Config {
         config::check(&json!({
-            "address": "0x00000000000000000000000000000000000000aa",
             "telegram_chat": "1",
             "digest": {"time": "07:00", "zone": "Europe/London"},
             "watchlist": watchlist

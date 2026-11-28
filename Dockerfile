@@ -1,19 +1,20 @@
-# galata-watcher: the three binaries and the cereyan lane, in one image.
+# galata-watcher: the four binaries and the cereyan lane, in one image.
 #
 #   docker buildx build --platform linux/amd64,linux/arm64 -t galata-watcher .
 #
 # The binaries are built against glibc on Debian bookworm, the same release
-# the runtime image is based on. (Not static musl: galata-desk-core's rustls
-# uses aws-lc-rs, whose C build is the fragile part on musl.)
+# the runtime image is based on. (Not static musl: reqwest's rustls uses
+# aws-lc-rs, whose C build is the fragile part on musl.)
 
 FROM rust:1.98.1-bookworm AS build
 WORKDIR /src
 COPY rust-toolchain.toml Cargo.toml Cargo.lock ./
 COPY crates ./crates
 RUN cargo build --release --locked \
-        -p galata-watcher-poll -p galata-watcher-api -p galata-notify \
+        -p galata-watcher-poll -p galata-watcher-stream -p galata-watcher-api -p galata-notify \
  && mkdir /out \
- && cp target/release/galata-watcher-poll target/release/galata-watcher-api target/release/galata-notify /out/
+ && cp target/release/galata-watcher-poll target/release/galata-watcher-stream \
+       target/release/galata-watcher-api target/release/galata-notify /out/
 
 FROM python:3.12-slim-bookworm
 COPY --from=ghcr.io/astral-sh/uv:0.13.8 /uv /usr/local/bin/uv

@@ -49,6 +49,11 @@ impl Paths {
     pub fn services(&self) -> PathBuf {
         self.root.join("services.json")
     }
+    /// Written by galata-watcher-stream only: the last account event
+    /// handled, and what it holds and remembers (`stream::StreamState`).
+    pub fn stream(&self) -> PathBuf {
+        self.root.join("stream.json")
+    }
     /// Written by the poll only: the outcome of the latest check.
     pub fn health(&self) -> PathBuf {
         self.root.join("health.json")

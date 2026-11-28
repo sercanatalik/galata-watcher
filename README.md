@@ -3,13 +3,17 @@
 [![MIT](https://img.shields.io/badge/licence-MIT-blue.svg)](LICENSE-MIT)
 [![Rust 1.98+](https://img.shields.io/badge/rust-1.98%2B-b7410e.svg)](rust-toolchain.toml)
 
-**An always-on watcher for one Hyperliquid account that tells you on
-Telegram when something happens, while the trading screen is closed.**
+**An always-on watcher for your Hyperliquid and Derive accounts that tells
+you on Telegram when something happens, while the trading screen is
+closed.**
 
 It sends a message when:
 
-- a take-profit or stop-loss order fills;
-- a position is liquidated, or comes within a set distance of liquidation;
+- a take-profit or stop-loss order fills, within seconds;
+- a position is liquidated, or a Derive subaccount is placed under
+  liquidation;
+- a position, or a Derive subaccount's margin, comes within a set distance
+  of liquidation;
 - a price crosses a level you set;
 - a market on galata-desk's watchlist moves 1% (or a step you set) from where it was last pinned.
 
@@ -20,7 +24,11 @@ watchlist. Messages are
 formatted (bold events, monospaced figures, aligned columns), and fall back
 to plain text if Telegram refuses the formatting.
 
-It only reads the account's public data. It holds no trading key and never
+It reads everything from galata-markets
+([galata-datawatch](https://github.com/sercanatalik/galata-datawatch)): the
+accounts' live stream for alerts, and their history and state, and market
+prices, for the summaries. It names an account by venue and alias, asks no
+venue anything, holds no trading key and no account's address, and never
 places, amends or cancels an order.
 
 > **Status: 0.x.** It runs today on a Mac under Apple `container`. A Docker
@@ -29,23 +37,27 @@ places, amends or cancels an order.
 
 Part of the Galata trading framework.
 [galata-desk](https://github.com/sercanatalik/galata-desk), the desktop app,
-connects to this watcher's API: it draws the call levels on its charts,
-edits the levels, stop alerts and near-liquidation distance, and keeps the
-watcher's watchlist equal to its own. Anything that
+connects to this watcher's API: it chooses the accounts watched, draws the
+call levels on its charts, edits the levels, stop alerts and
+near-liquidation distance, and keeps the watcher's watchlist equal to its
+own. Anything that
 can make an HTTP request can do the same.
 
 ## Quick start (Mac)
 
 You need an Apple silicon Mac with
-[Apple container](https://github.com/apple/container) 1.7 or later, and a
-Telegram bot (see [The Telegram bot](#the-telegram-bot)).
+[Apple container](https://github.com/apple/container) 1.7 or later, a
+Telegram bot (see [The Telegram bot](#the-telegram-bot)), and galata-markets
+running with a token for the watcher (`GALATA_MARKETS_TOKEN_WATCHER`).
 
 ```sh
 git clone https://github.com/sercanatalik/galata-watcher
 cd galata-watcher
 container system start
-mkdir -p var/secrets/lane && chmod 700 var/secrets var/secrets/lane
+mkdir -p var/secrets/lane var/secrets/api && chmod 700 var/secrets var/secrets/lane var/secrets/api
 (umask 077 && printf '%s' '<bot token>' > var/secrets/lane/telegram_token)
+(umask 077 && printf '%s' '<watcher token>' > var/secrets/lane/markets_token)
+(umask 077 && printf '%s' '<watcher token>' > var/secrets/api/markets_token)
 launchd/install.sh
 ```
 
@@ -56,7 +68,12 @@ start within a minute.
 ## How it is built
 
 ```
-  cron 1m  --> flow watch-the-account --> galata-watcher-poll --> JSON lines
+  galata-markets /v1/accounts/live --> galata-watcher-stream --> {"alert"} and {"mark"} lines
+                                         ^                           |
+  cron 1m (one at a time) --> flow watch-the-stream: acknowledges each mark,
+                                         |   emit_event("account.<kind>", alert)
+                                         v                           |
+  cron 1m  --> flow watch-the-account --> galata-watcher-poll (levels) --> JSON lines
                                                                        |
                emit_event("account.<kind>", alert) <-------------------+
                        |
@@ -69,8 +86,32 @@ start within a minute.
   cron 1m  --> flow watch-the-services --> galata-watcher-poll --services --> galata-notify
 ```
 
-**The PnL summary** gives the account's PnL over the venue's rolling 24h,
-30D and all-time windows (perps, spot and vaults), then each open position's
+**Alerts from the account stream.** `galata-watcher-stream` holds
+galata-markets' live account stream open for the watched accounts' fills,
+order updates, positions and Derive subaccount margin, and prints each alert
+as its event arrives.
+- **Take-profits and stop-losses** are told by the order update the fill's
+  order names: Hyperliquid's order type, Derive's trigger type. An order's
+  fills are one alert, sent once the order is stated filled, or ten seconds
+  after its last fill.
+- **Liquidations**: a Hyperliquid fill marked as liquidating the account, or
+  a Derive subaccount stated under liquidation.
+- **Near liquidation**: a Hyperliquid position's mark within
+  `near_liquidation_pct` of its liquidation price, or a Derive subaccount's
+  net maintenance margin within that share of its value. Rate-limited per
+  position or subaccount.
+- **Nothing is missed or sent twice.** The last event handled is kept in
+  `stream.json`, saved only once the lane has acknowledged every alert before
+  it. On start, the watcher reads galata-markets' history from there, alerting
+  what it missed as late, then follows the stream after it.
+- **Which accounts.** Every account galata-markets serves the watcher, or
+  those the configuration's `accounts` names; asked again every minute, so a
+  new Derive subaccount is watched without a restart.
+
+**The PnL summary** gives each watched account's PnL over rolling 24h, 30D
+and all-time windows: Hyperliquid's as the venue states them (perps, spot and
+vaults), Derive's as the change in the subaccount's recorded value, labelled
+a value change. Then each open position's
 24-hour PnL, computed as in the digest, a `Closed / other` line that
 makes the positions add up to the 24h figure, and the last three trades
 (fills of one order together, at their average price). It is sent for each slot on
@@ -87,17 +128,22 @@ galata-watcher-poll --data var/data --pnl   # exit 3: no slot due
 **The market update** lists each market in the configuration's `watchlist`
 with its last price (the mid, or the mark where there is no mid) and its
 change over 24 hours, at :00, :15, :30 and :45, with the PnL summary's quiet
-hours, grace and once-per-slot record (`markets.json`). It asks the venue for
-market figures only, one question per dex.
+hours, grace and once-per-slot record (`markets.json`). It asks galata-markets
+for market prices only: each market's price now, and its close a day ago from
+the tape.
 
-**Move alerts** read each watched market's last price every five minutes,
-day and night, with the market update's one question per dex. Each market
+**Move alerts** read each watched market's price every five minutes, day and
+night, in one question to galata-markets, and ask nothing while the
+watchlist is empty. A market galata-markets does not serve is skipped. Each market
 has a pin in `moves.json`: its first reading pins it silently, and a reading
 `move_pct` or more from the pin is alerted and pins the market again at that
 price. The pins are the only record, so a run repeated at once finds nothing,
 and a crash between printing and saving the pins alerts the move again rather
 than losing it. They are snapshots, not candles: a spike that reverses within
 the five minutes is not seen.
+
+**Call levels** are judged every minute from each armed market's highest and
+lowest price since the previous check, from galata-markets' market window.
 
 **The deployment's health** is read every minute from galata-markets'
 `/v1/health` (galata-datawatch), at the configuration's `markets_url`. It
@@ -110,15 +156,16 @@ needs no token: galata-markets is on the tailnet only.
 - **An unanswered galata-markets is counted.** After three asks in a row it
   is said once, and once again when it answers. Meanwhile nothing is alerted
   or recovered. It is not the watcher's own "broken", which is about the
-  account check.
+  minute check.
 - **Bursts are bounded.** More than five new findings at once are one
   message.
 - **It is quiet until set.** Without `markets_url` the flow says nothing.
 
 | Part | What it does |
 |---|---|
-| `crates/galata-watcher` | Library: config, state, fill classification, levels, near-liquidation, message text. All tested without a network. |
-| `crates/galata-watcher-poll` | One check of the account: prints new alerts, then saves state. `--digest`, `--pnl`, `--markets`, `--moves` and `--services` make the daily digest, the half-hourly PnL summary, the quarter-hourly market update, the five-minute move alerts and the deployment's health instead. |
+| `crates/galata-watcher` | Library: config, the galata-markets client, the stream's rules, levels, summaries, message text. Tested against recorded events and a local stand-in for galata-markets. |
+| `crates/galata-watcher-stream` | Follows the account stream and prints each alert as it happens; saves its place once the lane acknowledges it. |
+| `crates/galata-watcher-poll` | One scheduled check: the call levels, printing new alerts, then saving state. `--digest`, `--pnl`, `--markets`, `--moves` and `--services` make the daily digest, the half-hourly PnL summary, the quarter-hourly market update, the five-minute move alerts and the deployment's health instead. |
 | `crates/galata-notify` | Sends one message to Telegram and records whether it was delivered. |
 | `crates/galata-watcher-api` | Reads and writes the configuration, and lists alerts and health over HTTP. |
 | `lane/` | The [cereyan](https://github.com/sercanatalik/cereyan) project that schedules the checks and turns alerts into messages. It only spawns the binaries above. |
@@ -126,7 +173,7 @@ needs no token: galata-markets is on the tailnet only.
 
 ## The API
 
-`galata-watcher-api` serves four routes. Every request, `/health` included,
+`galata-watcher-api` serves five routes. Every request, `/health` included,
 needs `Authorization: Bearer <token>`; without it the answer is `401` with an
 empty body. Publish it only on loopback, a LAN address or a Tailscale address.
 
@@ -134,8 +181,9 @@ empty body. Publish it only on loopback, a LAN address or a Tailscale address.
 |---|---|
 | `GET /config` | `200` with the configuration and `ETag: "<version>"`; `404` (with `ETag: "0"`) before the first write |
 | `PUT /config` | replaces the whole configuration; see below |
+| `GET /accounts` | `200` with the accounts galata-markets serves the watcher, each `{venue, alias, kinds, watched}`; `409` without `markets_url`, `503` without the API's galata-markets token, `502` when galata-markets refuses or does not answer |
 | `GET /alerts?since=<ms>` | `200` with `{"alerts": [...]}`, newest first, each with `delivered` |
-| `GET /health` | `200` with `last_ok_ms`, `last_error`, `last_error_ms`, `config_version`, `address` |
+| `GET /health` | `200` with `last_ok_ms`, `last_error`, `last_error_ms`, `config_version` |
 
 **Writing.** `PUT /config` must carry `If-Match` with the version it was
 based on (`"0"` for the first write).
@@ -147,20 +195,23 @@ based on (`"0"` for the first write).
 | `412` | another write came first. `ETag` names the current version: read it again and redo the edit. |
 | `422` | `{"problems": [...]}`, one line per problem, each naming its field. Nothing is saved. |
 
-A change is used from the next check, within a minute, with no restart.
+A change is used from the next check, within a minute, with no restart. A
+write naming accounts is checked against galata-markets' list first. `GET
+/config` adds `problems` when the saved configuration is one the lane would
+refuse, such as one saved before accounts were named by alias.
 
 **The configuration.** `version` and each level's `generation` are set by
 the API, and a writer's values for them are ignored. Leaving out
-`near_liquidation_pct` (2 to 50, default 15), `network`, `digest`,
-`stop_alerts`, `pnl_summary`, `market_update`, `watchlist` or `levels` gives
-the default. Liquidation and
+`accounts`, `near_liquidation_pct` (2 to 50, default 15), `network`,
+`digest`, `stop_alerts`, `pnl_summary`, `market_update`, `watchlist` or
+`levels` gives the default. `markets_url` is required for anything but the
+first write. Liquidation and
 near-liquidation alerts have no off switch, and a field that tries to add
 one is refused.
 
 <!-- example-config: a test PUTs this block verbatim -->
 ```json
 {
-  "address": "0x00000000000000000000000000000000000000aa",
   "network": "mainnet",
   "telegram_chat": "123456789",
   "near_liquidation_pct": "15",
@@ -169,12 +220,29 @@ one is refused.
   "pnl_summary": true,
   "market_update": true,
   "watchlist": ["BTC", "xyz:NVDA"],
+  "markets_url": "http://100.64.0.7:8780",
   "levels": [
     { "id": "btc-support", "market": "BTC", "price": "58000", "direction": "below", "note": "weekly support" },
     { "market": "xyz:NVDA", "price": "210", "direction": "above" }
   ]
 }
 ```
+
+**Accounts.** Leave `accounts` out to watch every account galata-markets
+serves the watcher, a new one included as soon as it is served. Or name some,
+by venue and alias, as galata-markets lists them (`GET /accounts`):
+
+```json
+"accounts": [
+  { "venue": "hyperliquid", "alias": "main" },
+  { "venue": "derive-xyz", "alias": "owner_s3" }
+]
+```
+
+An address where an alias belongs is refused, and so is an account
+galata-markets does not list. A configuration saved with an `address` (before
+accounts were named by alias) is refused naming `accounts`: write it again
+without one.
 
 **Levels.** A read gives each level `"state": "armed"` or `"fired"`, and
 `fired_at` (milliseconds) once it has fired. To re-arm a fired level, write it
@@ -199,9 +267,13 @@ while the watchlist is empty.
 market in the `watchlist`; it is on when left out. `move_pct` is the step,
 in percent of a market's pinned price: from 0.5 to 10, 1 when left out.
 
-**The deployment's health.** `markets_url` is galata-markets' address on the
-tailnet, `http://<the Mac's tailnet name>:8780`. Without it the services
-mode is quiet.
+**galata-markets.** `markets_url` is galata-markets' address on the tailnet,
+`http://<the Mac's tailnet name>:8780`. Every alert and summary is read from
+it, with the watcher's token in `markets_token` (see the secrets below).
+Without it nothing is watched, and the services mode is quiet.
+
+`network` is what galata-desk compares with the network it shows before it
+draws the watcher's levels on its charts. It names no endpoint.
 
 ## The Telegram bot
 
@@ -227,24 +299,31 @@ it again at login.
 |---|---|
 | Data (configuration, cursors, alert history, cereyan's store) | `var/data/` |
 | Logs | `var/logs/lane.log`, `var/logs/api.log` |
-| Secrets, mode 0600, each mounted only into its own container | `var/secrets/lane/telegram_token`, `var/secrets/api/api_token` |
+| Secrets, mode 0600, each folder mounted only into its own container | `var/secrets/lane/telegram_token` and `markets_token`; `var/secrets/api/api_token` and `markets_token` |
 | API | `http://127.0.0.1:8790`, this Mac only |
 
 **It only alerts while the Mac is awake.** A Mac that sleeps or is off sends
-nothing. When it wakes, the watcher sends what it missed, each alert marked
-late with the time it happened, and a missing 07:00 digest is the sign that
+nothing. When it wakes, the watcher reads what it missed from galata-markets'
+history and sends it, each alert marked late with the time it happened, and a missing 07:00 digest is the sign that
 it was down. Check the Mac's sleep settings with `pmset -g`. The NAS
 deployment below doesn't have this limit.
 
 **1. Start Apple container once by hand**, so it can install its kernel:
 `container system start`.
 
-**2. Put the bot token in place** (see the section above):
+**2. Put the secrets in place**: the bot token (see the section above), and
+galata-markets' token for the watcher (its `GALATA_MARKETS_TOKEN_WATCHER`) in
+both services' folders, since the lane reads the stream and the summaries with
+it and the API lists the accounts with it:
 
 ```sh
-mkdir -p var/secrets/lane && chmod 700 var/secrets var/secrets/lane
+mkdir -p var/secrets/lane var/secrets/api && chmod 700 var/secrets var/secrets/lane var/secrets/api
 (umask 077 && printf '%s' '<bot token>' > var/secrets/lane/telegram_token)
+(umask 077 && printf '%s' '<watcher token>' > var/secrets/lane/markets_token)
+(umask 077 && printf '%s' '<watcher token>' > var/secrets/api/markets_token)
 ```
+
+The launcher refuses any other file in either folder.
 
 **3. Install.** This builds the image (several minutes the first time),
 creates `var/secrets/api/api_token` if there is none, checks both services,
@@ -258,18 +337,20 @@ If a precondition is missing, it says which one and loads nothing.
 `scripts/run-container.sh --check lane` (or `api`) checks one service the
 same way.
 
-**4. Write the first configuration** through the API, using the testnet first:
+**4. Write the first configuration** through the API, watching every account
+galata-markets serves the watcher:
 
 ```sh
 curl -X PUT http://127.0.0.1:8790/config \
   -H "Authorization: Bearer $(cat var/secrets/api/api_token)" \
   -H 'If-Match: "0"' \
-  -d '{"address": "0x…", "network": "testnet", "telegram_chat": "<chat id>"}'
+  -d '{"telegram_chat": "<chat id>", "markets_url": "http://<galata-markets address>:8780"}'
 ```
 
 If a configuration was already written, `If-Match` must carry its version:
-`GET /config` returns it in `ETag`. Within a minute, `GET /health` should
-report a `last_ok_ms`. If the digest time has already passed that day, the
+`GET /config` returns it in `ETag`. `GET /accounts` lists the accounts it
+watches. Within a minute, `GET /health` should report a `last_ok_ms`, and the
+lane's `watch-the-stream` run says which accounts it follows. If the digest time has already passed that day, the
 day's digest arrives on Telegram within five minutes: the first sign that
 delivery works.
 
@@ -295,8 +376,8 @@ agents and leaves `var/` alone.
 The same image, under Docker Compose on a NAS that stays on, so alerts don't
 depend on the Mac. This deployment is written but not yet verified on the
 NAS. The watcher runs as two containers (`lane` and `api`), with a data volume
-and two secret files. It only makes outgoing calls, to
-Hyperliquid and to Telegram, apart from the API port.
+and three secret files. It only makes outgoing calls, to galata-markets and
+to Telegram, apart from the API port.
 
 **1. Find the NAS's CPU.** On the NAS, `uname -m` prints `x86_64` (build
 for `linux/amd64`) or `aarch64` (`linux/arm64`). Building on the NAS itself
@@ -310,6 +391,7 @@ the image's user (uid 10001):
 ```sh
 mkdir -p secrets
 printf '%s' '<bot token>' > secrets/telegram_token
+printf '%s' '<watcher token>' > secrets/markets_token   # galata-markets' GALATA_MARKETS_TOKEN_WATCHER
 openssl rand -hex 32 > secrets/api_token      # galata-desk will need this one
 sudo chown 10001 secrets/*
 chmod 600 secrets/*
@@ -321,14 +403,13 @@ chmod 600 secrets/*
 WATCHER_API_HOST=<NAS address> docker compose up -d --build
 ```
 
-**5. Write the first configuration** through the API (see the example above),
-using the testnet first:
+**5. Write the first configuration** through the API (see the example above):
 
 ```sh
 curl -X PUT http://<NAS address>:8790/config \
   -H "Authorization: Bearer $(cat secrets/api_token)" \
   -H 'If-Match: "0"' \
-  -d '{"address": "0x…", "network": "testnet", "telegram_chat": "<chat id>"}'
+  -d '{"telegram_chat": "<chat id>", "markets_url": "http://<galata-markets address>:8780"}'
 ```
 
 Within a minute, `GET /health` should report a `last_ok_ms`. If the

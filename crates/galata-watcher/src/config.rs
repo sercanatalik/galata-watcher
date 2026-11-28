@@ -11,6 +11,8 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::client::AccountRef;
+
 /// The allowed range for the near-liquidation distance, in percent.
 pub const NEAR_LIQ_MIN: Decimal = Decimal::from_parts(2, 0, 0, false, 0);
 pub const NEAR_LIQ_MAX: Decimal = Decimal::from_parts(50, 0, 0, false, 0);
@@ -32,14 +34,6 @@ pub enum Network {
     Testnet,
 }
 
-impl Network {
-    pub fn info_url(self) -> String {
-        match self {
-            Network::Mainnet => galata_desk_core::network::Network::Mainnet.info_url(),
-            Network::Testnet => galata_desk_core::network::Network::Testnet.info_url(),
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -100,8 +94,11 @@ impl Digest {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Config {
     pub version: u64,
-    /// The watched account, lower case.
-    pub address: String,
+    /// The watched accounts, by venue and alias. `None` watches every
+    /// account galata-markets serves the watcher, a new one as soon as it is
+    /// served.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accounts: Option<Vec<AccountRef>>,
     #[serde(default)]
     pub network: Network,
     pub telegram_chat: String,
@@ -182,7 +179,7 @@ pub struct Checked {
 
 const TOP_KEYS: &[&str] = &[
     "version",
-    "address",
+    "accounts",
     "network",
     "telegram_chat",
     "near_liquidation_pct",
@@ -228,15 +225,36 @@ pub fn check(doc: &Value) -> Result<Checked, Vec<String>> {
 
     let version = obj.get("version").and_then(Value::as_u64).unwrap_or(0);
 
-    let address = match obj.get("address").and_then(Value::as_str) {
-        Some(a) if is_address(a) => a.to_ascii_lowercase(),
-        Some(_) => {
-            problems.push("`address`: must be 0x followed by 40 hexadecimal characters".into());
-            String::new()
+    // A configuration saved before accounts were named by alias. Its
+    // address is not turned into an alias: the owner names the accounts.
+    if obj.contains_key("address") {
+        problems.retain(|p| !p.starts_with("`address`"));
+        problems.push(
+            "`address`: the watcher no longer watches an address; name accounts by venue and alias in `accounts`, or leave `accounts` out to watch every account galata-markets serves it"
+                .into(),
+        );
+    }
+
+    let accounts = match obj.get("accounts") {
+        None | Some(Value::Null) => None,
+        Some(Value::Array(rows)) if rows.is_empty() => {
+            problems.push("`accounts`: name at least one account, or leave `accounts` out to watch every one".into());
+            None
         }
-        None => {
-            problems.push("`address`: required".into());
-            String::new()
+        Some(Value::Array(rows)) => {
+            let mut named: Vec<AccountRef> = Vec::new();
+            for (i, row) in rows.iter().enumerate() {
+                if let Some(a) = check_account(i, row, &mut problems)
+                    && !named.contains(&a)
+                {
+                    named.push(a);
+                }
+            }
+            Some(named)
+        }
+        Some(_) => {
+            problems.push("`accounts`: must be a list of {\"venue\", \"alias\"}".into());
+            None
         }
     };
 
@@ -404,7 +422,7 @@ pub fn check(doc: &Value) -> Result<Checked, Vec<String>> {
         Ok(Checked {
             config: Config {
                 version,
-                address,
+                accounts,
                 network,
                 telegram_chat,
                 near_liquidation_pct,
@@ -423,6 +441,59 @@ pub fn check(doc: &Value) -> Result<Checked, Vec<String>> {
     } else {
         Err(problems)
     }
+}
+
+/// One watched account: a venue and an alias, each a name galata-markets
+/// serves (letters, digits, `-` and `_`), and never an address.
+fn check_account(i: usize, row: &Value, problems: &mut Vec<String>) -> Option<AccountRef> {
+    let Some(obj) = row.as_object() else {
+        problems.push(format!("`accounts[{i}]`: must be {{\"venue\", \"alias\"}}"));
+        return None;
+    };
+    let before = problems.len();
+    for key in obj.keys() {
+        if key != "venue" && key != "alias" {
+            problems.push(format!("`accounts[{i}].{key}`: not an account field; an account is its venue and alias"));
+        }
+    }
+    let mut part = |field: &str| -> Option<String> {
+        match obj.get(field).and_then(Value::as_str).map(str::trim) {
+            Some(v) if is_address(v) || v.starts_with("0x") && v.len() > 20 => {
+                problems.push(format!("`accounts[{i}].{field}`: `{v}` is an address; name the account by its alias, as galata-markets lists it"));
+                None
+            }
+            Some(v) if is_name(v) => Some(v.to_string()),
+            Some(v) => {
+                problems.push(format!("`accounts[{i}].{field}`: `{v}` is not a name: letters, digits, `-` and `_`"));
+                None
+            }
+            None => {
+                problems.push(format!("`accounts[{i}].{field}`: required"));
+                None
+            }
+        }
+    };
+    let (venue, alias) = (part("venue"), part("alias"));
+    if problems.len() > before {
+        return None;
+    }
+    Some(AccountRef::new(venue?, alias?))
+}
+
+/// A venue or alias as galata-markets names one.
+fn is_name(v: &str) -> bool {
+    !v.is_empty() && v.len() <= 64 && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// The accounts in `named` that galata-markets does not list, each as the
+/// problem a write is refused with.
+pub fn unserved(named: &[AccountRef], listed: &[AccountRef]) -> Vec<String> {
+    named
+        .iter()
+        .enumerate()
+        .filter(|(_, a)| !listed.contains(a))
+        .map(|(i, a)| format!("`accounts[{i}]`: galata-markets serves the watcher no account {} {}", a.venue, a.alias))
+        .collect()
 }
 
 fn check_level(i: usize, row: &Value, problems: &mut Vec<String>) -> Option<(Level, StatedLevel)> {
@@ -525,13 +596,71 @@ mod tests {
 
     pub fn valid() -> Value {
         json!({
-            "address": "0x00000000000000000000000000000000000000AA",
+            "accounts": [{"venue": "hyperliquid", "alias": "main"}, {"venue": "derive-xyz", "alias": "owner_s3"}],
             "telegram_chat": "12345",
             "near_liquidation_pct": "15",
             "digest": {"time": "07:00", "zone": "Europe/Istanbul"},
             "stop_alerts": false,
             "levels": [{"id": "btc-58k", "market": "BTC", "price": "58000", "direction": "below", "note": "support"}]
         })
+    }
+
+    #[test]
+    fn accounts_absent_watch_every_account_and_named_ones_are_venue_and_alias() {
+        let mut doc = valid();
+        doc.as_object_mut().unwrap().remove("accounts");
+        let c = check(&doc).unwrap().config;
+        assert_eq!(c.accounts, None, "absent: every account galata-markets serves");
+        assert!(!serde_json::to_value(&c).unwrap().as_object().unwrap().contains_key("accounts"), "saved as absent");
+        doc["accounts"] = Value::Null;
+        assert_eq!(check(&doc).unwrap().config.accounts, None);
+
+        doc["accounts"] = json!([{"venue": "hyperliquid", "alias": "main"}, {"venue": "hyperliquid", "alias": "main"}]);
+        assert_eq!(check(&doc).unwrap().config.accounts.unwrap().len(), 1, "named twice, watched once");
+
+        for (bad, named) in [
+            (json!([]), "`accounts`: name at least one"),
+            (json!("main"), "`accounts`: must be a list"),
+            (json!(["main"]), "`accounts[0]`: must be"),
+            (json!([{"venue": "hyperliquid", "alias": "my main"}]), "`accounts[0].alias`: `my main` is not a name"),
+            (json!([{"venue": "hyperliquid", "alias": "main", "address": "x"}]), "`accounts[0].address`: not an account field"),
+        ] {
+            doc["accounts"] = bad;
+            let problems = check(&doc).unwrap_err();
+            assert!(problems.iter().any(|p| p.starts_with(named)), "{named}: {problems:?}");
+        }
+    }
+
+    #[test]
+    fn an_address_where_an_alias_belongs_is_refused_naming_the_account() {
+        let mut doc = valid();
+        doc["accounts"] = json!([{"venue": "hyperliquid", "alias": "0x00000000000000000000000000000000000000AA"}]);
+        let problems = check(&doc).unwrap_err();
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].starts_with("`accounts[0].alias`") && problems[0].contains("is an address"), "{problems:?}");
+    }
+
+    #[test]
+    fn a_configuration_holding_an_address_is_refused_naming_accounts() {
+        let mut old = valid();
+        old.as_object_mut().unwrap().remove("accounts");
+        old["address"] = json!("0x00000000000000000000000000000000000000aa");
+        old["version"] = json!(1);
+        let problems = check(&old).unwrap_err();
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert!(problems[0].starts_with("`address`") && problems[0].contains("`accounts`"), "{problems:?}");
+        // Read as saved, it holds no address either: nothing guesses an alias.
+        let read: Config = serde_json::from_value(old).unwrap();
+        assert!(read.accounts.is_none());
+        assert!(!serde_json::to_string(&read).unwrap().contains("0x"));
+    }
+
+    #[test]
+    fn an_account_galata_markets_does_not_list_is_named() {
+        let listed = [AccountRef::new("hyperliquid", "main")];
+        let named = [AccountRef::new("hyperliquid", "main"), AccountRef::new("derive-xyz", "owner_s9")];
+        assert_eq!(unserved(&named, &listed), ["`accounts[1]`: galata-markets serves the watcher no account derive-xyz owner_s9"]);
+        assert!(unserved(&named[..1], &listed).is_empty());
     }
 
     #[test]
@@ -564,7 +693,8 @@ mod tests {
     #[test]
     fn a_valid_configuration_is_accepted_with_defaults_filled() {
         let c = check(&valid()).unwrap().config;
-        assert_eq!(c.address, "0x00000000000000000000000000000000000000aa");
+        let named = c.accounts.as_deref().unwrap();
+        assert_eq!(named, [AccountRef::new("hyperliquid", "main"), AccountRef::new("derive-xyz", "owner_s3")]);
         assert_eq!(c.network, Network::Mainnet);
         assert!(!c.stop_alerts);
         assert_eq!(c.levels[0].generation, 0);
@@ -723,13 +853,13 @@ mod tests {
     #[test]
     fn every_problem_is_named_at_once() {
         let doc = json!({
-            "address": "0x123",
+            "accounts": [{"venue": "hyperliquid"}],
             "levels": [{"price": "-1", "direction": "sideways"}],
             "digest": {"time": "7am", "zone": "Mars/Base"}
         });
         let problems = check(&doc).unwrap_err();
         for field in [
-            "`address`",
+            "`accounts[0].alias`",
             "`telegram_chat`",
             "`levels[0].market`",
             "`levels[0].price`",

@@ -14,6 +14,7 @@ services:
       - data:/data
     secrets:
       - telegram_token
+      - markets_token
 
   api:
     image: galata-watcher:latest
@@ -25,6 +26,7 @@ services:
       - data:/data
     secrets:
       - api_token
+      - markets_token
     depends_on:
       - lane
 
@@ -35,6 +37,10 @@ secrets:
     file: ./secrets/telegram_token
   api_token:
     file: ./secrets/api_token
+  # galata-markets' token for the watcher: the lane reads the account stream
+  # and the summaries with it, the API lists the accounts.
+  markets_token:
+    file: ./secrets/markets_token
 
 volumes:
   data:

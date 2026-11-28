@@ -2,20 +2,21 @@
 //! pinned for it.
 //!
 //! The lane asks every five minutes. Each run reads every watched market's
-//! last price with [`markets::quotes`] (one question per dex), and judges it
+//! price now with [`markets::quotes`] (one question to galata-markets), and judges it
 //! against the market's pin: a market with no pin is pinned silently; one
 //! that is at least `move_pct` away is alerted and pinned again at the price
 //! read, so a trend is told step by step. The pins are the only record: a
 //! run repeated at once measures from the pins the first one saved, and
 //! finds nothing. There are no quiet hours.
 //!
-//! It asks the venue for market figures only, and keeps its own
+//! It asks galata-markets for market prices only, nothing about any account,
+//! and nothing at all while the watchlist is empty. A market galata-markets
+//! does not serve is skipped and keeps its pin. It keeps its own
 //! `moves.json`, so it never writes another mode's state.
 
 use std::collections::{BTreeMap, HashMap};
 use std::io;
 
-use galata_desk_core::venue::Transport;
 use rust_decimal::{Decimal, RoundingStrategy};
 use serde::{Deserialize, Serialize};
 
@@ -151,6 +152,7 @@ pub fn alert(moves: &[Move], now_ms: u64) -> Alert {
         late: false,
         text: String::new(),
         html: None,
+        account: None,
     }
     .with_message(&message(moves))
 }
@@ -164,13 +166,13 @@ pub struct Outcome {
     pub changed: bool,
 }
 
-/// One run. Saves nothing; see [`commit`]. Asks the venue nothing while move
+/// One run. Saves nothing; see [`commit`]. Asks galata-markets nothing while move
 /// alerts are off or nothing is watched.
-pub async fn run<T: Transport>(transport: &T, paths: &Paths, now_ms: u64) -> Result<Outcome, CheckError> {
+pub async fn run(galata: &check::Markets, paths: &Paths, now_ms: u64) -> Result<Outcome, CheckError> {
     let config = check::load_config(paths)?;
     let held: Pins = files::read_json(&paths.moves())?.unwrap_or_default();
     let quotes = if config.move_alerts && !config.watchlist.is_empty() {
-        markets::quotes(transport, &config.watchlist).await?
+        markets::quotes(&galata.client()?, &config.watchlist, false, now_ms).await?
     } else {
         HashMap::new()
     };
@@ -202,7 +204,6 @@ mod tests {
 
     fn cfg(watchlist: &[&str], extra: serde_json::Value) -> Config {
         let mut doc = json!({
-            "address": "0x00000000000000000000000000000000000000aa",
             "telegram_chat": "1",
             "watchlist": watchlist
         });

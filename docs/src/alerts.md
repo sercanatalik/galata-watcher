@@ -1,8 +1,10 @@
 # Alerts and summaries
 
 Every message goes to the one Telegram chat in the
-[configuration](configuration.md). The watcher checks the account every
-minute.
+[configuration](configuration.md). Fills, liquidations and near-liquidation
+come from galata-markets' live account stream and are sent within seconds;
+call levels are judged every minute; the summaries are sent on their
+schedules.
 
 Messages are sent formatted: an icon for the kind of message, the event in
 bold, figures in monospace and lists in aligned columns. The examples below
@@ -14,23 +16,33 @@ sent again at once as plain text.
 
 | When | Message |
 |---|---|
-| A take-profit fills | 🟢 `ETH take-profit filled: sold 0.5 at 3,400` |
-| A stop-loss fills | 🔴 `ETH stop-loss filled: sold 0.5 at 2,900` |
-| A position is liquidated | 🚨 `BTC long LIQUIDATED: 0.1 at 52,000` |
-| A position nears liquidation | ⚠️ `BTC near liquidation: mark 54,000, liquidation 52,000, 3.7% away` |
+| A take-profit fills | 🟢 `ETH take-profit filled on main: sold 0.5 at 3,400` |
+| A stop-loss fills | 🔴 `ETH stop-loss filled on main: sold 0.5 at 2,900` |
+| A position is liquidated | 🚨 `BTC long LIQUIDATED on main: 0.1 at 52,000` |
+| A Derive subaccount is placed under liquidation | 🚨 `owner_s3 UNDER LIQUIDATION: the venue is liquidating the subaccount` |
+| A position nears liquidation | ⚠️ `BTC near liquidation on main: mark 54,000, liquidation 52,000, 3.7% away` |
+| A Derive subaccount nears liquidation | ⚠️ `owner_s3 near liquidation: value 10,000, net maintenance margin 1,200, 12% of value` |
 | A price crosses a call level | 🔔 `BTC crossed below 58,000: weekly support` |
 | A watched market moves the step from its pin | ▲ `ETH up 1.3% to 3,412.5 (pinned 3,368.7)` |
 
+- **Each alert names the account** by its alias: `main`, `owner_s3`.
 - **Stop alerts** (take-profit and stop-loss) have one switch for every
-  ticker: `stop_alerts`.
+  ticker: `stop_alerts`. A stop or take-profit is told by its order: on
+  Hyperliquid by the order type, on Derive by its trigger type. An order's
+  fills are one alert, at their average price.
 - **Liquidation and near-liquidation alerts** can't be switched off. The
   near-liquidation distance is `near_liquidation_pct`, 2 to 50, 15 by
-  default.
+  default: a Hyperliquid position's mark that close to its liquidation price,
+  or a Derive subaccount's net maintenance margin that small a share of its
+  value. Derive liquidates a subaccount, not a position. The Derive alert is
+  the one alert that names an account's value.
 - **A call level** fires once, then waits to be re-armed.
 - **A move alert** re-arms itself: see [Move alerts](#move-alerts).
 
-An alert found after the Mac was asleep or the watcher was down is sent when
-it next runs, marked `[late: happened <time>]`.
+An alert missed while the Mac was asleep or the watcher was down is read from
+galata-markets' history when it starts again, and sent marked `[late:
+happened <time>]`. Nothing is missed or sent twice: the watcher keeps the last
+event it handled.
 
 ## Daily digest
 
@@ -56,10 +68,14 @@ A missing digest is the sign that the watcher was down.
 ## PnL summary
 
 On the hour and the half hour in the digest's time zone, except from 23:00 to
-07:00: the account's PnL over the venue's 24h, 30D and all-time windows
-(perps, spot and vaults), each open position's 24-hour PnL, a
-`Closed / other` line that makes the positions add up to the 24h figure,
-and the account's last three trades as a reminder of what it did. Fills of
+07:00: each watched account's PnL over 24h, 30D and all-time windows, each
+open position's 24-hour PnL, a `Closed / other` line that makes the positions
+add up to the 24h figure, and the last three trades as a reminder of what was
+done. A Hyperliquid account's windows are the venue's own (perps, spot and
+vaults). A Derive subaccount's are the change in its recorded value over each
+window, labelled a value change: a deposit or withdrawal in the window moves
+it too. With more than one account, each account's windows come under its
+alias. Fills of
 one order count as one trade, at their average price.
 
 ```text
@@ -98,7 +114,8 @@ ETH          3,100.5  +3.35%
 xyz:NVDA      157.63  -2.32%
 ```
 
-A market the venue does not list reads `n/a`. Like the PnL summary, a slot
+A market galata-markets does not serve reads `n/a`, and so does a change
+over 24 hours its tape holds no price for. Like the PnL summary, a slot
 is sent within ten minutes of its start or not at all, and never twice.
 Nothing is sent while the watchlist is empty, and `market_update: false`
 turns it off.
@@ -147,6 +164,6 @@ the watcher is well, and galata-markets is not.
 
 ## Health
 
-If the checks fail three times in a row, the watcher sends **watcher
+If the minute checks fail three times in a row, the watcher sends **watcher
 broken** with the last error, once. When a check succeeds again, it sends
 **recovered**.

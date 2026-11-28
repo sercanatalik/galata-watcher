@@ -23,8 +23,8 @@
 //! Exit codes: 0 sent, or nothing to send; 1 not delivered after retries;
 //! 2 bad argument, configuration or token file.
 //!
-//! This binary does not depend on galata-desk-core, so other Galata lanes
-//! can use it.
+//! This binary depends on no venue client, so other Galata lanes can use
+//! it.
 
 use std::fs;
 use std::io::{Read, Write};

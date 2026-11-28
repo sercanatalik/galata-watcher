@@ -1,8 +1,14 @@
-//! galata-watcher-poll: check the account once and print what is new.
+//! galata-watcher-poll: one scheduled check, from galata-markets, printing
+//! what is new.
 //!
 //! ```text
-//! galata-watcher-poll --data /data [--digest | --pnl | --markets | --moves | --services] [--info-url URL]
+//! galata-watcher-poll --data /data [--digest | --pnl | --markets | --moves | --services] [--markets-token-file /run/secrets/markets_token]
 //! ```
+//!
+//! Without a mode it judges the call levels. Take-profits, stop-losses and
+//! liquidations are `galata-watcher-stream`'s. Every mode reads galata-markets
+//! at the configuration's `markets_url`, with the token file's token, and only
+//! when it has something to ask; nothing asks a venue.
 //!
 //! Prints one JSON alert per line, then saves its state. Exit codes, read by
 //! the lane's runner:
@@ -11,14 +17,13 @@
 //! |---|---|
 //! | 0 | alerts printed |
 //! | 3 | nothing new (for `--digest`: no digest due; for `--pnl` and `--markets`: no slot due, or quiet hours; for `--moves`: no market moved; for `--services`: nothing new or recovered, health unanswered short of three asks, or no `markets_url`) |
-//! | 1 | broken: the venue or the data volume failed; nothing saved but health |
-//! | 2 | bad argument or invalid configuration |
+//! | 1 | broken: galata-markets or the data volume failed; nothing saved but health |
+//! | 2 | bad argument, invalid configuration, or no `markets_url` or token when one is needed |
 
 use std::io::Write;
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use galata_desk_core::venue::{Http, Info};
 use galata_watcher::alert::Alert;
 use galata_watcher::check::{self, CheckError};
 use galata_watcher::digest;
@@ -35,7 +40,7 @@ struct Args {
     markets: bool,
     moves: bool,
     services: bool,
-    info_url: Option<String>,
+    markets_token_file: String,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -45,7 +50,7 @@ fn parse_args() -> Result<Args, String> {
     let mut markets = false;
     let mut moves = false;
     let mut services = false;
-    let mut info_url = None;
+    let mut markets_token_file = "/run/secrets/markets_token".to_string();
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -55,9 +60,9 @@ fn parse_args() -> Result<Args, String> {
             "--markets" => markets = true,
             "--moves" => moves = true,
             "--services" => services = true,
-            "--info-url" => info_url = it.next(),
+            "--markets-token-file" => markets_token_file = it.next().ok_or("--markets-token-file needs a path")?,
             "--help" | "-h" => {
-                return Err("usage: galata-watcher-poll --data DIR [--digest | --pnl | --markets | --moves | --services] [--info-url URL]".into());
+                return Err("usage: galata-watcher-poll --data DIR [--digest | --pnl | --markets | --moves | --services] [--markets-token-file PATH]".into());
             }
             other => return Err(format!("unknown argument `{other}`")),
         }
@@ -72,7 +77,7 @@ fn parse_args() -> Result<Args, String> {
         markets,
         moves,
         services,
-        info_url,
+        markets_token_file,
     })
 }
 
@@ -128,19 +133,10 @@ async fn main() -> ExitCode {
         };
     }
 
-    let url = match (&args.info_url, check::load_config(&paths)) {
-        (Some(u), _) => u.clone(),
-        (None, Ok(c)) => c.network.info_url(),
-        (None, Err(e)) => {
-            eprintln!("{e}");
-            return code(&e);
-        }
-    };
-    let http = Http::at(url);
-    let info = Info::new(http.clone());
+    let galata = check::Markets::new(&paths, &args.markets_token_file);
 
     if args.digest {
-        return match digest::run(&info, &paths, now).await {
+        return match digest::run(&galata, &paths, now).await {
             Ok(None) => ExitCode::from(3),
             Ok(Some(outcome)) => {
                 if let Err(e) = print(std::slice::from_ref(&outcome.alert)).and_then(|_| digest::commit(&paths, &outcome)) {
@@ -157,7 +153,7 @@ async fn main() -> ExitCode {
     }
 
     if args.pnl {
-        return match pnl::run(&info, &paths, now).await {
+        return match pnl::run(&galata, &paths, now).await {
             Ok(None) => ExitCode::from(3),
             Ok(Some(outcome)) => {
                 if let Err(e) = print(std::slice::from_ref(&outcome.alert)).and_then(|_| pnl::commit(&paths, &outcome)) {
@@ -174,7 +170,7 @@ async fn main() -> ExitCode {
     }
 
     if args.markets {
-        return match markets::run(&http, &paths, now).await {
+        return match markets::run(&galata, &paths, now).await {
             Ok(None) => ExitCode::from(3),
             Ok(Some(outcome)) => {
                 if let Err(e) = print(std::slice::from_ref(&outcome.alert)).and_then(|_| markets::commit(&paths, &outcome)) {
@@ -191,7 +187,7 @@ async fn main() -> ExitCode {
     }
 
     if args.moves {
-        return match moves::run(&http, &paths, now).await {
+        return match moves::run(&galata, &paths, now).await {
             Ok(outcome) => {
                 let printed = outcome.alert.as_slice();
                 if let Err(e) = print(printed).and_then(|_| moves::commit(&paths, &outcome)) {
@@ -207,7 +203,7 @@ async fn main() -> ExitCode {
         };
     }
 
-    match check::run(&http, &info, &paths, now).await {
+    match check::run(&galata, &paths, now).await {
         Ok(outcome) => {
             if let Err(e) = print(&outcome.alerts).and_then(|_| check::commit(&paths, &outcome)) {
                 eprintln!("data: {e}");

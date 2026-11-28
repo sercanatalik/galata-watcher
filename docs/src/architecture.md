@@ -1,7 +1,13 @@
 # How it is built
 
+
 ```
-  cron 1m  --> flow watch-the-account --> galata-watcher-poll --> JSON lines
+  galata-markets /v1/accounts/live --> galata-watcher-stream --> {"alert"} and {"mark"} lines
+                                         ^                           |
+  cron 1m (one at a time) --> flow watch-the-stream: acknowledges each mark,
+                                         |   emit_event("account.<kind>", alert)
+                                         v                           |
+  cron 1m  --> flow watch-the-account --> galata-watcher-poll (levels) --> JSON lines
                                                                        |
                emit_event("account.<kind>", alert) <-------------------+
                        |
@@ -11,12 +17,38 @@
   cron :00 and :30 --> flow send-the-pnl-summary --> galata-watcher-poll --pnl --> galata-notify
   cron every 15m --> flow send-the-market-update --> galata-watcher-poll --markets --> galata-notify
   cron every 5m  --> flow send-move-alerts --> galata-watcher-poll --moves --> galata-notify
+  cron 1m  --> flow watch-the-services --> galata-watcher-poll --services --> galata-notify
 ```
 
-**The PnL summary** gives the account's PnL over the venue's rolling 24h,
-30D and all-time windows (perps, spot and vaults), then each open position's
-24-hour PnL, computed as in the digest, and a `Closed / other` line that
-makes the positions add up to the 24h figure. It is sent for each slot on
+**Alerts from the account stream.** `galata-watcher-stream` holds
+galata-markets' live account stream open for the watched accounts' fills,
+order updates, positions and Derive subaccount margin, and prints each alert
+as its event arrives.
+- **Take-profits and stop-losses** are told by the order update the fill's
+  order names: Hyperliquid's order type, Derive's trigger type. An order's
+  fills are one alert, sent once the order is stated filled, or ten seconds
+  after its last fill.
+- **Liquidations**: a Hyperliquid fill marked as liquidating the account, or
+  a Derive subaccount stated under liquidation.
+- **Near liquidation**: a Hyperliquid position's mark within
+  `near_liquidation_pct` of its liquidation price, or a Derive subaccount's
+  net maintenance margin within that share of its value. Rate-limited per
+  position or subaccount.
+- **Nothing is missed or sent twice.** The last event handled is kept in
+  `stream.json`, saved only once the lane has acknowledged every alert before
+  it. On start, the watcher reads galata-markets' history from there, alerting
+  what it missed as late, then follows the stream after it.
+- **Which accounts.** Every account galata-markets serves the watcher, or
+  those the configuration's `accounts` names; asked again every minute, so a
+  new Derive subaccount is watched without a restart.
+
+**The PnL summary** gives each watched account's PnL over rolling 24h, 30D
+and all-time windows: Hyperliquid's as the venue states them (perps, spot and
+vaults), Derive's as the change in the subaccount's recorded value, labelled
+a value change. Then each open position's
+24-hour PnL, computed as in the digest, a `Closed / other` line that
+makes the positions add up to the 24h figure, and the last three trades
+(fills of one order together, at their average price). It is sent for each slot on
 the hour and the half hour in the digest's time zone, except from 23:00 to
 07:00, within ten minutes of the slot's start or not at all. The last slot
 sent is kept in `pnl.json` on the data volume, so a restart never sends one
@@ -30,11 +62,13 @@ galata-watcher-poll --data var/data --pnl   # exit 3: no slot due
 **The market update** lists each market in the configuration's `watchlist`
 with its last price (the mid, or the mark where there is no mid) and its
 change over 24 hours, at :00, :15, :30 and :45, with the PnL summary's quiet
-hours, grace and once-per-slot record (`markets.json`). It asks the venue for
-market figures only, one question per dex.
+hours, grace and once-per-slot record (`markets.json`). It asks galata-markets
+for market prices only: each market's price now, and its close a day ago from
+the tape.
 
-**Move alerts** read each watched market's last price every five minutes,
-day and night, with the market update's one question per dex. Each market
+**Move alerts** read each watched market's price every five minutes, day and
+night, in one question to galata-markets, and ask nothing while the
+watchlist is empty. A market galata-markets does not serve is skipped. Each market
 has a pin in `moves.json`: its first reading pins it silently, and a reading
 `move_pct` or more from the pin is alerted and pins the market again at that
 price. The pins are the only record, so a run repeated at once finds nothing,
@@ -42,10 +76,30 @@ and a crash between printing and saving the pins alerts the move again rather
 than losing it. They are snapshots, not candles: a spike that reverses within
 the five minutes is not seen.
 
+**Call levels** are judged every minute from each armed market's highest and
+lowest price since the previous check, from galata-markets' market window.
+
+**The deployment's health** is read every minute from galata-markets'
+`/v1/health` (galata-datawatch), at the configuration's `markets_url`. It
+needs no token: galata-markets is on the tailnet only.
+- **Each finding is said once, and its recovery once.** A service not
+  reporting, refused or restarting, a ledger held or with its key near
+  expiry, or the record judge's own findings are each sent when they first
+  appear, and once more when they clear. What was said is kept in
+  `services.json`, so a restart says nothing twice.
+- **An unanswered galata-markets is counted.** After three asks in a row it
+  is said once, and once again when it answers. Meanwhile nothing is alerted
+  or recovered. It is not the watcher's own "broken", which is about the
+  minute check.
+- **Bursts are bounded.** More than five new findings at once are one
+  message.
+- **It is quiet until set.** Without `markets_url` the flow says nothing.
+
 | Part | What it does |
 |---|---|
-| `crates/galata-watcher` | Library: config, state, fill classification, levels, near-liquidation, message text. All tested without a network. |
-| `crates/galata-watcher-poll` | One check of the account: prints new alerts, then saves state. `--digest`, `--pnl`, `--markets` and `--moves` make the daily digest, the half-hourly PnL summary, the quarter-hourly market update and the five-minute move alerts instead. |
+| `crates/galata-watcher` | Library: config, the galata-markets client, the stream's rules, levels, summaries, message text. Tested against recorded events and a local stand-in for galata-markets. |
+| `crates/galata-watcher-stream` | Follows the account stream and prints each alert as it happens; saves its place once the lane acknowledges it. |
+| `crates/galata-watcher-poll` | One scheduled check: the call levels, printing new alerts, then saving state. `--digest`, `--pnl`, `--markets`, `--moves` and `--services` make the daily digest, the half-hourly PnL summary, the quarter-hourly market update, the five-minute move alerts and the deployment's health instead. |
 | `crates/galata-notify` | Sends one message to Telegram and records whether it was delivered. |
 | `crates/galata-watcher-api` | Reads and writes the configuration, and lists alerts and health over HTTP. |
 | `lane/` | The [cereyan](https://github.com/sercanatalik/cereyan) project that schedules the checks and turns alerts into messages. It only spawns the binaries above. |

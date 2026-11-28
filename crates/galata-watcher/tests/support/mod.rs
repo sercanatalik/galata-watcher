@@ -1,0 +1,219 @@
+//! A local stand-in for galata-markets, for the scheduled modes' tests: the
+//! routes they ask, answered from what a test puts in it, behind the token.
+//! Shared by path with `galata-watcher-poll`'s tests.
+//!
+//! | Route | Answers |
+//! |---|---|
+//! | `GET /v1/accounts` | [`Held::accounts`] |
+//! | `GET /v1/accounts/{venue}/{alias}/now` | each kind's rows in [`Held::now`], 404 for an account it holds nothing of |
+//! | `GET /v1/accounts/{venue}/{alias}/{kind}` | [`Held::history`]'s rows inside `[from, to)` |
+//! | `GET /v1/prices` | [`Held::prices`], each ticker asked; the others `absent` |
+//! | `GET /v1/candles?format=json` | [`Held::candles`]' bars inside `[from, to)` |
+//!
+//! While [`Held::down`], every route is 503. Every request is logged, path
+//! and query, in [`Held::asked`].
+
+#![allow(dead_code)]
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+
+use axum::Router;
+use axum::extract::{Path, Query, Request};
+use axum::http::{StatusCode, header};
+use axum::response::IntoResponse;
+use axum::routing::get;
+use serde_json::{Value, json};
+
+pub const TOKEN: &str = "watcher-markets-token";
+
+#[derive(Default)]
+pub struct Held {
+    /// `(venue, alias)`.
+    pub accounts: Vec<(String, String)>,
+    /// `venue/alias` → kind → rows.
+    pub now: BTreeMap<String, BTreeMap<String, Vec<Value>>>,
+    /// `venue/alias/kind` → rows, each with `at_micros`.
+    pub history: BTreeMap<String, Vec<Value>>,
+    /// ticker → `{price, high?, low?}`, as `/v1/prices` gives each.
+    pub prices: BTreeMap<String, Value>,
+    /// ticker → bars, each with `start_micros` and `close`.
+    pub candles: BTreeMap<String, Vec<Value>>,
+    pub down: bool,
+    pub asked: Vec<String>,
+}
+
+pub type Shared = Arc<Mutex<Held>>;
+
+/// A decimal and its time, as `/v1/prices` gives one.
+pub fn seen(value: &str, at_ms: u64) -> Value {
+    json!({"value": value, "at_micros": at_ms * 1_000})
+}
+
+/// A row in the projection's columns of `kind` for `venue/alias`.
+pub fn row(venue: &str, alias: &str, at_ms: u64, fields: Value) -> Value {
+    let mut r = json!({"venue": venue, "account": alias, "dex": null, "ticker": null, "at_micros": at_ms * 1_000, "recv_micros": at_ms * 1_000});
+    for (k, v) in fields.as_object().unwrap() {
+        r[k] = v.clone();
+    }
+    r
+}
+
+impl Held {
+    pub fn account(&mut self, venue: &str, alias: &str) {
+        self.accounts.push((venue.into(), alias.into()));
+    }
+
+    pub fn set_now(&mut self, venue: &str, alias: &str, kind: &str, rows: Vec<Value>) {
+        self.now.entry(format!("{venue}/{alias}")).or_default().insert(kind.into(), rows);
+    }
+
+    pub fn add_history(&mut self, venue: &str, alias: &str, kind: &str, rows: Vec<Value>) {
+        self.history.entry(format!("{venue}/{alias}/{kind}")).or_default().extend(rows);
+    }
+
+    /// How many requests went to a path starting `prefix`.
+    pub fn asked_of(&self, prefix: &str) -> usize {
+        self.asked.iter().filter(|a| a.starts_with(prefix)).count()
+    }
+}
+
+fn q(query: &[(String, String)], name: &str) -> Option<String> {
+    query.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone())
+}
+
+fn inside(row: &Value, field: &str, query: &[(String, String)]) -> bool {
+    let at = row[field].as_i64().unwrap_or(0);
+    let from: i64 = q(query, "from").and_then(|v| v.parse().ok()).unwrap_or(i64::MIN);
+    let to: i64 = q(query, "to").and_then(|v| v.parse().ok()).unwrap_or(i64::MAX);
+    from <= at && at < to
+}
+
+/// Serve `held` on a free port; returns its address.
+pub async fn serve(held: Shared) -> String {
+    let log = held.clone();
+    let (a, n, h, p, c) = (held.clone(), held.clone(), held.clone(), held.clone(), held.clone());
+    let app = Router::new()
+        .route(
+            "/v1/accounts",
+            get(move || {
+                let held = a.clone();
+                async move {
+                    let rows: Vec<Value> = held.lock().unwrap().accounts.iter().map(|(v, al)| json!({"venue": v, "alias": al, "kinds": {}})).collect();
+                    axum::Json(json!({"accounts": rows, "stream_reached": true}))
+                }
+            }),
+        )
+        .route(
+            "/v1/accounts/{venue}/{alias}/now",
+            get(move |Path((venue, alias)): Path<(String, String)>| {
+                let held = n.clone();
+                async move {
+                    let h = held.lock().unwrap();
+                    let Some(kinds) = h.now.get(&format!("{venue}/{alias}")) else {
+                        return (StatusCode::NOT_FOUND, format!("no account {venue}/{alias} is held\n")).into_response();
+                    };
+                    let sets: serde_json::Map<String, Value> = kinds
+                        .iter()
+                        .map(|(k, rows)| (k.clone(), json!({"read_micros": 1, "source": "projection", "rows": rows})))
+                        .collect();
+                    axum::Json(json!({"venue": venue, "alias": alias, "stream_reached": true, "kinds": sets, "absent": []})).into_response()
+                }
+            }),
+        )
+        .route(
+            "/v1/accounts/{venue}/{alias}/{kind}",
+            get(move |Path((venue, alias, kind)): Path<(String, String, String)>, Query(query): Query<Vec<(String, String)>>| {
+                let held = h.clone();
+                async move {
+                    let h = held.lock().unwrap();
+                    let rows: Vec<Value> = h
+                        .history
+                        .get(&format!("{venue}/{alias}/{kind}"))
+                        .map(|rows| rows.iter().filter(|r| inside(r, "at_micros", &query)).cloned().collect())
+                        .unwrap_or_default();
+                    axum::Json(json!({"venue": venue, "alias": alias, "kind": kind, "bound_micros": null, "position": 1, "rows": rows}))
+                }
+            }),
+        )
+        .route(
+            "/v1/prices",
+            get(move |Query(query): Query<Vec<(String, String)>>| {
+                let held = p.clone();
+                async move {
+                    let h = held.lock().unwrap();
+                    let tickers = q(&query, "tickers").unwrap_or_default();
+                    let since = q(&query, "since");
+                    let mut prices = serde_json::Map::new();
+                    let mut absent = Vec::new();
+                    for t in tickers.split(',').filter(|t| !t.is_empty()) {
+                        match h.prices.get(t) {
+                            Some(p) => {
+                                let mut one = json!({"price": p["price"], "mid": p["price"], "mark": null});
+                                if since.is_some() {
+                                    one["high"] = p.get("high").cloned().unwrap_or(Value::Null);
+                                    one["low"] = p.get("low").cloned().unwrap_or(Value::Null);
+                                }
+                                prices.insert(t.to_string(), one);
+                            }
+                            None => absent.push(t.to_string()),
+                        }
+                    }
+                    axum::Json(json!({"venue": q(&query, "venue"), "since": since, "prices": prices, "absent": absent}))
+                }
+            }),
+        )
+        .route(
+            "/v1/candles",
+            get(move |Query(query): Query<Vec<(String, String)>>| {
+                let held = c.clone();
+                async move {
+                    assert_eq!(q(&query, "format").as_deref(), Some("json"), "the watcher reads no Arrow");
+                    let h = held.lock().unwrap();
+                    let ticker = q(&query, "ticker").unwrap_or_default();
+                    let bars: Vec<Value> = h
+                        .candles
+                        .get(&ticker)
+                        .map(|bars| bars.iter().filter(|b| inside(b, "start_micros", &query)).cloned().collect())
+                        .unwrap_or_default();
+                    axum::Json(json!({"venue": q(&query, "venue"), "ticker": ticker, "period": q(&query, "period"), "bound": null, "unsourced": [], "bars": bars}))
+                }
+            }),
+        )
+        .layer(axum::middleware::from_fn(move |request: Request, next: axum::middleware::Next| {
+            let held = log.clone();
+            async move {
+                let asked = format!("{}?{}", request.uri().path(), request.uri().query().unwrap_or(""));
+                let down = {
+                    let mut h = held.lock().unwrap();
+                    h.asked.push(asked);
+                    h.down
+                };
+                if request.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) != Some(&format!("Bearer {TOKEN}")) {
+                    return StatusCode::UNAUTHORIZED.into_response();
+                }
+                if down {
+                    return (StatusCode::SERVICE_UNAVAILABLE, "the bus is not reachable\n").into_response();
+                }
+                next.run(request).await
+            }
+        }));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    format!("http://{addr}")
+}
+
+/// A data folder whose configuration points at `url`, with `extra` fields,
+/// and the token beside it. Returns the folder and the token file's path.
+pub fn data(url: &str, extra: Value) -> (tempfile::TempDir, std::path::PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = json!({"telegram_chat": "1", "markets_url": url});
+    for (k, v) in extra.as_object().unwrap() {
+        config[k] = v.clone();
+    }
+    std::fs::write(dir.path().join("config.json"), config.to_string()).unwrap();
+    let token = dir.path().join("markets_token");
+    std::fs::write(&token, TOKEN).unwrap();
+    (dir, token)
+}

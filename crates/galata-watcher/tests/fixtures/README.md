@@ -15,3 +15,19 @@ fills that shared a hash sharing one.
 | `clearinghouseState.json` | Copied from galata-desk-core's fixtures: a perps state with positions and `liquidationPx`. |
 | `candleSnapshot_BTC.json` | Copied from galata-desk-core's fixtures: BTC candles. |
 | `portfolio.json` | Copied from galata-desk-core's fixtures: an account's PnL and value history for `day`, `week`, `month`, `allTime` and the `perp` versions. |
+
+## `stream/`: the account stream's envelopes
+
+Made 2026-11-28 by putting recorded venue answers through galata-datawatch's
+own adapters (branch `markets-prices`), so each line is an envelope as
+galata-markets streams it. Hyperliquid's are this folder's recordings above,
+for the account `main`; Derive's are galata-datawatch's recorded
+`derive_xyz/ledger` answers, for the subaccount `owner_s3`.
+
+| File | What it holds |
+|---|---|
+| `hyperliquid_triggers.jsonl` | The order updates of `historicalOrders_triggers.json` (each order's `open`, `triggered` and `filled`), then the fills of `userFillsByTime_triggers.json`. |
+| `hyperliquid_liquidation.jsonl` | The fills of `userFills_liquidation.json`, normalised with the account's fingerprint: six `liquidated: true`, the synthetic liquidator's `false`. |
+| `hyperliquid_pnl_history.jsonl` | `portfolio.json`'s points, one per window and time. |
+| `derive_stop.jsonl` | Derive's recorded order history and trades. **Altered before normalising**: the filled call order made a `stoploss` trigger order, its size its trade's; the call trade made its fill, the put trade the recorded put limit order's. |
+| `derive_value_history.jsonl` | Derive's recorded hourly value history. |

@@ -6,12 +6,14 @@
 //! and a take-profit, and its distance to liquidation, then the armed levels and the alerts since the
 //! last digest, with how many were not delivered.
 //!
-//! It keeps its own `digest.json`, so it never writes the check's state.
+//! Positions and resting orders are each watched account's newest, from
+//! galata-markets; when they span more than one account, each position is
+//! named with its account. It keeps its own `digest.json`, so it never writes
+//! the check's state.
 
 use std::collections::{BTreeSet, HashMap};
 use std::io;
 
-use galata_desk_core::venue::{Info, OpenOrder, Position, Transport};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
 use rust_decimal::Decimal;
@@ -19,13 +21,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::alert::{Alert, Kind};
 use crate::check::{self, CheckError};
-use crate::classify::trigger_kind;
 use crate::config::Config;
-use crate::daypnl::{day_pnl, usd};
+use crate::daypnl::{self, day_pnl, usd};
 use crate::files::{self, Paths};
 use crate::message::{Align, Message, bold, text as words};
-use crate::nearliq;
+use crate::source::{self, OpenOrder, Position};
 use crate::state::State;
+use crate::stream::{self, Trigger};
 
 /// When the last digest went, by `digest.json`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -61,27 +63,33 @@ pub fn due(config: &Config, sent: &Sent, now_ms: u64) -> Option<String> {
     (reached && sent.last_date.as_deref() != Some(date.as_str())).then_some(date)
 }
 
-/// Each position's market's dex: `xyz` for `xyz:NVDA`, empty for `BTC`.
-fn dex_of(coin: &str) -> &str {
-    coin.split_once(':').map_or("", |(dex, _)| dex)
-}
-
 struct Covered {
     stop: bool,
     take_profit: bool,
 }
 
+/// Which positions a resting stop-loss or take-profit covers, by
+/// [`daypnl::key`].
 fn coverage(orders: &[OpenOrder]) -> HashMap<String, Covered> {
     let mut out: HashMap<String, Covered> = HashMap::new();
-    for o in orders.iter().filter(|o| o.is_trigger) {
-        let c = out.entry(o.coin.clone()).or_insert(Covered { stop: false, take_profit: false });
-        match trigger_kind(&o.order_type) {
-            Kind::StopLoss => c.stop = true,
-            Kind::TakeProfit => c.take_profit = true,
+    for o in orders {
+        let c = out
+            .entry(format!("{}/{}", o.account.path(), o.market))
+            .or_insert(Covered { stop: false, take_profit: false });
+        match o.trigger {
+            Trigger::StopLoss => c.stop = true,
+            Trigger::TakeProfit => c.take_profit = true,
             _ => {}
         }
     }
     out
+}
+
+/// How a position is named in a table: its market, and its account's alias
+/// when the positions span more than one account.
+pub fn label(p: &Position, positions: &[Position]) -> String {
+    let accounts: BTreeSet<&str> = positions.iter().map(|q| q.account.alias.as_str()).collect();
+    if accounts.len() > 1 { format!("{} {}", p.account.alias, p.market) } else { p.market.clone() }
 }
 
 /// A distance in percent, rounded: whole percent from 10% up, one decimal below.
@@ -90,8 +98,8 @@ fn pct(d: Decimal) -> String {
     format!("{}%", d.round_dp(dp).normalize())
 }
 
-/// The digest. `pnl` is each position's 24-hour PNL by market; a market
-/// missing from it reads `n/a`.
+/// The digest. `pnl` is each position's 24-hour PNL by [`daypnl::key`]; a
+/// position missing from it reads `n/a`.
 ///
 /// Positions are a table: market, side, 24-hour PnL, whether a stop-loss
 /// and a take-profit rest (`✓` or `✗`), and the distance to liquidation.
@@ -113,24 +121,24 @@ pub fn message(
     } else {
         let mut rows = vec![vec![String::new(), String::new(), "24h".into(), "SL".into(), "TP".into(), "Liq".into()]];
         for p in positions {
-            let c = cover.get(&p.coin);
+            let c = cover.get(&daypnl::key(p));
             rows.push(vec![
-                p.coin.clone(),
-                if p.szi.is_sign_positive() { "long" } else { "short" }.into(),
-                pnl.get(&p.coin).map_or("n/a".into(), |d| usd(*d)),
+                label(p, positions),
+                if p.long() { "long" } else { "short" }.into(),
+                pnl.get(&daypnl::key(p)).map_or("n/a".into(), |d| usd(*d)),
                 mark(c.is_some_and(|c| c.stop)),
                 mark(c.is_some_and(|c| c.take_profit)),
-                nearliq::distance(p).map_or("–".into(), |d| pct(d.pct)),
+                p.distance_pct().map_or("–".into(), pct),
             ]);
         }
         m = m.heading("Open positions").table(
             rows,
             &[Align::Left, Align::Left, Align::Right, Align::Left, Align::Left, Align::Right],
         );
-        let unstopped: Vec<&str> = positions
+        let unstopped: Vec<String> = positions
             .iter()
-            .filter(|p| !cover.get(&p.coin).is_some_and(|c| c.stop))
-            .map(|p| p.coin.as_str())
+            .filter(|p| !cover.get(&daypnl::key(p)).is_some_and(|c| c.stop))
+            .map(|p| label(p, positions))
             .collect();
         if !unstopped.is_empty() {
             m = m.line(vec![words("⚠️ "), bold(format!("No stop-loss: {}", unstopped.join(", ")))]);
@@ -179,20 +187,18 @@ pub fn counts(paths: &Paths, since_ms: u64) -> io::Result<(usize, usize)> {
 }
 
 /// The digest, if one is due. Saves nothing; see [`commit`].
-pub async fn run<T: Transport>(info: &Info<T>, paths: &Paths, now_ms: u64) -> Result<Option<Outcome>, CheckError> {
+pub async fn run(galata: &check::Markets, paths: &Paths, now_ms: u64) -> Result<Option<Outcome>, CheckError> {
     let config = check::load_config(paths)?;
     let sent: Sent = files::read_json(&paths.digest())?.unwrap_or_default();
     let Some(date) = due(&config, &sent, now_ms) else {
         return Ok(None);
     };
     let state = State::load(&paths.state())?;
-    let positions = check::positions(info, &config.address).await?;
-    let dexes: BTreeSet<&str> = positions.iter().map(|p| dex_of(&p.coin)).collect();
-    let mut orders = Vec::new();
-    for dex in dexes {
-        orders.extend(info.open_orders(&config.address, dex).await?);
-    }
-    let pnl = day_pnl(info, &config.address, &positions, now_ms).await?;
+    let client = &galata.client()?;
+    let accounts = stream::watched(&config, client).await?;
+    let positions = source::positions(client, &accounts).await?;
+    let orders = source::open_orders(client, &accounts).await?;
+    let pnl = day_pnl(client, &positions, now_ms).await?;
     let armed = config.levels.iter().filter(|l| state.is_armed(l)).count();
     let since = sent.last_ms.unwrap_or(now_ms.saturating_sub(24 * 60 * 60 * 1000));
     let (alerts, undelivered) = counts(paths, since)?;
@@ -210,6 +216,7 @@ pub async fn run<T: Transport>(info: &Info<T>, paths: &Paths, now_ms: u64) -> Re
             late: false,
             text: String::new(),
             html: None,
+            account: None,
         }
         .with_message(&body),
         sent: Sent {
@@ -233,7 +240,6 @@ mod tests {
 
     fn cfg(zone: &str) -> Config {
         config::check(&json!({
-            "address": "0x00000000000000000000000000000000000000aa",
             "telegram_chat": "1",
             "digest": {"time": "07:00", "zone": zone}
         }))
@@ -245,23 +251,31 @@ mod tests {
         rfc3339.parse::<Timestamp>().unwrap().as_millisecond() as u64
     }
 
+    fn main() -> crate::client::AccountRef {
+        crate::client::AccountRef::new("hyperliquid", "main")
+    }
+
     fn position(coin: &str, szi: &str, liq: Option<&str>) -> Position {
-        serde_json::from_value(json!({
-            "coin": coin, "szi": szi, "leverage": {"type": "cross", "value": 10},
-            "entryPx": "100", "positionValue": "100", "unrealizedPnl": "0",
-            "returnOnEquity": "0", "liquidationPx": liq, "marginUsed": "1",
-            "cumFunding": {"allTime": "0", "sinceOpen": "0", "sinceChange": "0"}
-        }))
-        .unwrap()
+        Position {
+            account: main(),
+            market: coin.into(),
+            size: szi.parse().unwrap(),
+            mark: Some(Decimal::ONE_HUNDRED),
+            liquidation: liq.map(|l| l.parse().unwrap()),
+        }
     }
 
     fn trigger(coin: &str, order_type: &str) -> OpenOrder {
-        serde_json::from_value(json!({
-            "coin": coin, "side": "A", "limitPx": "1", "sz": "0", "origSz": "0", "oid": 1,
-            "timestamp": 0, "orderType": order_type, "reduceOnly": true, "isTrigger": true,
-            "triggerCondition": "", "triggerPx": "1", "isPositionTpsl": true
-        }))
-        .unwrap()
+        let row = json!({"ticker": coin, "dex": null, "order_type": order_type, "is_trigger": true});
+        OpenOrder {
+            account: main(),
+            market: coin.into(),
+            trigger: Trigger::of(row.as_object().unwrap()),
+        }
+    }
+
+    fn btc_pnl() -> HashMap<String, Decimal> {
+        HashMap::from([("hyperliquid/main/BTC".to_string(), Decimal::new(123456, 2))])
     }
 
     #[test]
@@ -280,7 +294,7 @@ mod tests {
 
     #[test]
     fn a_position_without_a_stop_is_marked() {
-        let pnl = HashMap::from([("BTC".to_string(), Decimal::new(123456, 2))]);
+        let pnl = btc_pnl();
         let t = text(
             "2026-11-19",
             &[position("BTC", "1", Some("80")), position("ETH", "-1", Some("120"))],
@@ -305,7 +319,7 @@ mod tests {
 
     #[test]
     fn the_digest_is_a_table_in_telegram() {
-        let pnl = HashMap::from([("BTC".to_string(), Decimal::new(123456, 2))]);
+        let pnl = btc_pnl();
         let m = message(
             "2026-11-19",
             &[position("BTC", "1", Some("80")), position("ETH", "-1", Some("120"))],
@@ -339,6 +353,16 @@ mod tests {
     }
 
     #[test]
+    fn positions_of_two_accounts_are_named_with_their_accounts() {
+        let mut eth = position("ETH-PERP", "2", None);
+        eth.account = crate::client::AccountRef::new("derive-xyz", "owner_s3");
+        let t = text("2026-11-19", &[position("BTC", "1", Some("80")), eth], &btc_pnl(), &[trigger("BTC", "Stop Market")], 0, 0, 0);
+        assert!(t.contains("main BTC long +$1,235 ✓ ✗ 20%"), "{t}");
+        assert!(t.contains("owner_s3 ETH-PERP long n/a ✗ ✗ –"), "{t}");
+        assert!(t.contains("No stop-loss: owner_s3 ETH-PERP"), "{t}");
+    }
+
+    #[test]
     fn no_positions_still_makes_a_digest() {
         let t = text("2026-11-19", &[], &HashMap::new(), &[], 0, 0, 0);
         assert!(t.contains("No open positions."));
@@ -360,6 +384,7 @@ mod tests {
             late: false,
             text: String::new(),
             html: None,
+            account: None,
         };
         for a in [mk("old", Kind::StopLoss, 5), mk("a", Kind::StopLoss, 20), mk("b", Kind::Level, 30), mk("digest-x", Kind::Digest, 40), mk("pnl-x", Kind::PnlSummary, 50)] {
             files::append_line(&paths.alerts(), &a).unwrap();

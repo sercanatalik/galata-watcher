@@ -7,15 +7,16 @@ repository.workspace = true
 version.workspace = true
 
 [dependencies]
-galata-desk-core.workspace = true
 rust_decimal.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-reqwest.workspace = true
+reqwest = { workspace = true, features = ["stream", "query"] }
+bytes = "1.12.2"
+tokio = { workspace = true, features = ["time"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
 jiff = { version = "1.0.1", features = ["tzdb-bundle-always"] }
 
 [dev-dependencies]
 tempfile.workspace = true
-tokio.workspace = true
+axum = { version = "0.8.9", default-features = false, features = ["json", "query", "tokio", "http1"] }

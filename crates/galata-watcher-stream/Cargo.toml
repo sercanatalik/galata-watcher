@@ -1,0 +1,19 @@
+[package]
+name = "galata-watcher-stream"
+description = "Alerts from galata-markets' account stream, as they arrive."
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+galata-watcher.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["io-std", "io-util", "sync", "time"] }
+
+[dev-dependencies]
+tempfile.workspace = true
+axum = { version = "0.8.9", default-features = false, features = ["json", "query", "tokio", "http1"] }
+serde_json.workspace = true
+futures-util = { version = "0.3.34", default-features = false, features = ["alloc"] }
+tokio = { workspace = true, features = ["io-std", "io-util", "sync", "time", "net", "process"] }

@@ -1,0 +1,348 @@
+//! What the scheduled modes read, from galata-markets (`move-watcher-onto-
+//! markets`, design D4): prices now and since a moment, a price a day ago,
+//! and each watched account's positions, open orders, fills, funding and PnL
+//! history. Nothing here asks a venue.
+//!
+//! | Read | Asks galata-markets |
+//! |---|---|
+//! | [`prices`] | `/v1/prices?venue&tickers[&since]` |
+//! | [`close_at`] | `/v1/candles?…&period=1m&format=json` over the hour before |
+//! | [`positions`], [`open_orders`] | each account's `now` |
+//! | [`fills`], [`funding`], [`pnl_points`] | each account's history of the kind |
+//!
+//! **Markets are Hyperliquid's.** The watchlist and call levels name
+//! Hyperliquid markets, `BTC` or `xyz:NVDA`; galata-markets names the latter
+//! by its ticker alone, `NVDA`, which is unique within the venue. Derive's
+//! market prices wait for Derive capture.
+
+use std::collections::BTreeMap;
+
+use rust_decimal::Decimal;
+use serde::Deserialize;
+
+use crate::alert::Side;
+use crate::client::{self, AccountRef, Client, ClientError, Row};
+use crate::stream::Trigger;
+
+/// The venue whose markets the watchlist and levels name.
+pub const MARKETS_VENUE: &str = "hyperliquid";
+/// Derive, whose accounts are read by subaccount.
+pub const DERIVE: &str = "derive-xyz";
+
+const HOUR_MS: u64 = 60 * 60 * 1000;
+
+/// A market as galata-markets names it: `xyz:NVDA` is `NVDA`.
+pub fn ticker_of(market: &str) -> &str {
+    market.split_once(':').map_or(market, |(_, t)| t)
+}
+
+/// A value and when it was seen.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Seen {
+    #[serde(with = "rust_decimal::serde::str")]
+    pub value: Decimal,
+    pub at_micros: i64,
+}
+
+/// One market's prices: its price now (the mid, else the mark), and with a
+/// `since`, its high and low since then.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Price {
+    pub price: Option<Seen>,
+    #[serde(default)]
+    pub high: Option<Seen>,
+    #[serde(default)]
+    pub low: Option<Seen>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+struct PricesAnswer {
+    #[serde(default)]
+    prices: BTreeMap<String, Price>,
+}
+
+/// Each of `markets`' prices, by the market as the watcher names it. A market
+/// galata-markets holds nothing of is left out. Asks nothing for no markets.
+pub async fn prices(client: &Client, markets: &[String], since_ms: Option<u64>) -> Result<BTreeMap<String, Price>, ClientError> {
+    if markets.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let tickers: Vec<&str> = markets.iter().map(|m| ticker_of(m)).collect();
+    let mut query = vec![("venue", MARKETS_VENUE.to_string()), ("tickers", tickers.join(","))];
+    if let Some(since) = since_ms {
+        query.push(("since", (since * 1_000).to_string()));
+    }
+    let answer: PricesAnswer = client.get_json("/v1/prices", &query).await?;
+    Ok(markets
+        .iter()
+        .filter_map(|m| answer.prices.get(ticker_of(m)).map(|p| (m.clone(), p.clone())))
+        .collect())
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct CandlesAnswer {
+    #[serde(default)]
+    bars: Vec<Row>,
+}
+
+/// A market's price at `at_ms`: the close of the last minute bar that opened
+/// in the hour before it, from the tape. `None` where the tape holds none.
+pub async fn close_at(client: &Client, market: &str, at_ms: u64) -> Result<Option<Decimal>, ClientError> {
+    let query = [
+        ("venue", MARKETS_VENUE.to_string()),
+        ("ticker", ticker_of(market).to_string()),
+        ("period", "1m".to_string()),
+        ("from", (at_ms.saturating_sub(HOUR_MS) * 1_000).to_string()),
+        ("to", ((at_ms + 1) * 1_000).to_string()),
+        ("format", "json".to_string()),
+    ];
+    let answer: CandlesAnswer = match client.get_json("/v1/candles", &query).await {
+        Ok(a) => a,
+        // A market the tape does not follow has no day-old price.
+        Err(ClientError::Refused { status: 404, .. }) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    Ok(answer
+        .bars
+        .iter()
+        .filter_map(|b| Some((bar_start_ms(b)?, client::dec(b, "close")?)))
+        .filter(|(t, _)| *t <= at_ms)
+        .max_by_key(|(t, _)| *t)
+        .map(|(_, close)| close))
+}
+
+/// A bar's start: `start_micros`, or its venue time.
+fn bar_start_ms(bar: &Row) -> Option<u64> {
+    let micros = client::int(bar, "start_micros").or_else(|| client::int(bar, "at_micros"))?;
+    Some((micros.max(0) / 1_000) as u64)
+}
+
+/// One open position of one account, as galata-markets states it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Position {
+    pub account: AccountRef,
+    /// `BTC`, `xyz:NVDA`, `ETH-PERP`.
+    pub market: String,
+    /// Signed: positive is long.
+    pub size: Decimal,
+    pub mark: Option<Decimal>,
+    pub liquidation: Option<Decimal>,
+}
+
+impl Position {
+    /// From a `positions` row (Hyperliquid) or a `position_state` row
+    /// (Derive). `None` for a flat one.
+    pub fn of(account: &AccountRef, row: &Row) -> Option<Position> {
+        let size = client::dec(row, "size").or_else(|| client::dec(row, "amount"))?;
+        if size.is_zero() {
+            return None;
+        }
+        Some(Position {
+            account: account.clone(),
+            market: client::market(row),
+            size,
+            mark: client::dec(row, "mark").or_else(|| client::dec(row, "mark_price")),
+            liquidation: client::dec(row, "liquidation_price"),
+        })
+    }
+
+    pub fn long(&self) -> bool {
+        self.size.is_sign_positive()
+    }
+
+    /// What it is worth now, signed: size times mark.
+    pub fn value(&self) -> Option<Decimal> {
+        Some(self.size * self.mark?)
+    }
+
+    /// Its distance to liquidation, in percent of its mark.
+    pub fn distance_pct(&self) -> Option<Decimal> {
+        let (mark, liquidation) = (self.mark?, self.liquidation?);
+        (mark > Decimal::ZERO).then(|| (mark - liquidation).abs() / mark * Decimal::ONE_HUNDRED)
+    }
+}
+
+/// The state kind an account's positions are in.
+fn positions_kind(account: &AccountRef) -> &'static str {
+    if account.venue == DERIVE { "position_state" } else { "positions" }
+}
+
+/// Every open position of each account. An account galata-markets holds no
+/// positions of has none.
+pub async fn positions(client: &Client, accounts: &[AccountRef]) -> Result<Vec<Position>, ClientError> {
+    let mut out = Vec::new();
+    for a in accounts {
+        let Some(now) = now_of(client, a).await? else { continue };
+        if let Some(set) = now.kinds.get(positions_kind(a)) {
+            out.extend(set.rows.iter().filter_map(|r| Position::of(a, r)));
+        }
+    }
+    Ok(out)
+}
+
+async fn now_of(client: &Client, account: &AccountRef) -> Result<Option<client::Now>, ClientError> {
+    match client.now(account).await {
+        Ok(n) => Ok(Some(n)),
+        // An account neither source holds anything of yet.
+        Err(ClientError::Refused { status: 404, .. }) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// An order resting at the venue: what kind of order it is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenOrder {
+    pub account: AccountRef,
+    pub market: String,
+    pub trigger: Trigger,
+}
+
+/// Every resting order of each account, from its newest `orders` set.
+pub async fn open_orders(client: &Client, accounts: &[AccountRef]) -> Result<Vec<OpenOrder>, ClientError> {
+    let mut out = Vec::new();
+    for a in accounts {
+        let Some(now) = now_of(client, a).await? else { continue };
+        if let Some(set) = now.kinds.get("orders") {
+            out.extend(set.rows.iter().map(|r| OpenOrder {
+                account: a.clone(),
+                market: client::market(r),
+                trigger: Trigger::of(r),
+            }));
+        }
+    }
+    Ok(out)
+}
+
+/// One fill of one account.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fill {
+    pub account: AccountRef,
+    pub market: String,
+    pub side: Side,
+    pub size: Decimal,
+    pub price: Decimal,
+    pub fee: Decimal,
+    pub time_ms: u64,
+    pub order_id: String,
+    pub trade_id: String,
+}
+
+impl Fill {
+    pub fn of(account: &AccountRef, row: &Row) -> Option<Fill> {
+        Some(Fill {
+            account: account.clone(),
+            market: client::market(row),
+            side: if client::text(row, "side")? == "bid" { Side::Buy } else { Side::Sell },
+            size: client::dec(row, "size")?,
+            price: client::dec(row, "price")?,
+            fee: client::dec(row, "fee").unwrap_or_default(),
+            time_ms: client::time_ms(row),
+            order_id: client::text(row, "order_id").unwrap_or_default().to_string(),
+            trade_id: client::text(row, "trade_id").unwrap_or_default().to_string(),
+        })
+    }
+}
+
+/// History asks in windows of at most this.
+const WINDOW_MS: u64 = 30 * 24 * HOUR_MS;
+
+async fn rows(client: &Client, account: &AccountRef, kind: &str, from_ms: u64, to_ms: u64) -> Result<Vec<Row>, ClientError> {
+    let mut out = Vec::new();
+    let mut from = from_ms;
+    while from < to_ms {
+        let to = (from + WINDOW_MS).min(to_ms);
+        match client.history(account, kind, (from * 1_000) as i64, (to * 1_000) as i64).await {
+            Ok(h) => out.extend(h.rows),
+            Err(ClientError::Refused { status: 404, .. }) => {}
+            Err(e) => return Err(e),
+        }
+        from = to;
+    }
+    Ok(out)
+}
+
+/// One account's fills in `[from, to)`, oldest first.
+pub async fn fills(client: &Client, account: &AccountRef, from_ms: u64, to_ms: u64) -> Result<Vec<Fill>, ClientError> {
+    let mut out: Vec<Fill> = rows(client, account, "fills", from_ms, to_ms).await?.iter().filter_map(|r| Fill::of(account, r)).collect();
+    out.sort_by_key(|f| f.time_ms);
+    Ok(out)
+}
+
+/// Funding one position of one account paid or received.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Funding {
+    pub account: AccountRef,
+    pub market: String,
+    /// Positive when received.
+    pub usdc: Decimal,
+    pub time_ms: u64,
+}
+
+/// One account's funding in `[from, to)`.
+pub async fn funding(client: &Client, account: &AccountRef, from_ms: u64, to_ms: u64) -> Result<Vec<Funding>, ClientError> {
+    Ok(rows(client, account, "funding_payments", from_ms, to_ms)
+        .await?
+        .iter()
+        .filter_map(|r| {
+            Some(Funding {
+                account: account.clone(),
+                market: client::market(r),
+                usdc: client::dec(r, "usdc")?,
+                time_ms: client::time_ms(r),
+            })
+        })
+        .collect())
+}
+
+/// One point of an account's value and PnL history, as the venue states it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PnlPoint {
+    /// The venue's window: Hyperliquid's `day`, `month`, `allTime`; Derive's
+    /// period.
+    pub window: String,
+    pub time_ms: u64,
+    pub pnl: Option<Decimal>,
+    pub account_value: Option<Decimal>,
+}
+
+/// One account's PnL history points in `[from, to)`, oldest first.
+pub async fn pnl_points(client: &Client, account: &AccountRef, from_ms: u64, to_ms: u64) -> Result<Vec<PnlPoint>, ClientError> {
+    let mut out: Vec<PnlPoint> = rows(client, account, "pnl_history", from_ms, to_ms)
+        .await?
+        .iter()
+        .map(|r| PnlPoint {
+            window: client::text(r, "window").unwrap_or_default().to_string(),
+            time_ms: client::time_ms(r),
+            pnl: client::dec(r, "pnl"),
+            account_value: client::dec(r, "account_value"),
+        })
+        .collect();
+    out.sort_by_key(|p| p.time_ms);
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_builder_dex_market_is_named_by_its_ticker() {
+        assert_eq!(ticker_of("xyz:NVDA"), "NVDA");
+        assert_eq!(ticker_of("BTC"), "BTC");
+    }
+
+    #[test]
+    fn a_position_reads_from_either_venues_row() {
+        let main = AccountRef::new("hyperliquid", "main");
+        let hl = json!({"ticker": "NVDA", "dex": "xyz", "size": "-2", "mark": "200", "liquidation_price": "230"});
+        let p = Position::of(&main, hl.as_object().unwrap()).unwrap();
+        assert_eq!((p.market.as_str(), p.long(), p.value()), ("xyz:NVDA", false, Some(Decimal::from(-400))));
+        assert_eq!(p.distance_pct(), Some(Decimal::from(15)));
+        let s3 = AccountRef::new(DERIVE, "owner_s3");
+        let derive = json!({"ticker": "ETH-PERP", "dex": null, "amount": "1.5", "mark_price": "3000", "liquidation_price": null});
+        let p = Position::of(&s3, derive.as_object().unwrap()).unwrap();
+        assert_eq!((p.market.as_str(), p.value(), p.distance_pct()), ("ETH-PERP", Some(Decimal::from(4500)), None));
+        assert!(Position::of(&main, json!({"ticker": "BTC", "size": "0"}).as_object().unwrap()).is_none());
+    }
+}

@@ -64,7 +64,6 @@ impl Api {
 
 fn config() -> Value {
     json!({
-        "address": ME,
         "telegram_chat": "777",
         "levels": [{"id": "btc-58k", "market": "BTC", "price": "58000", "direction": "below", "note": "support"}]
     })
@@ -317,6 +316,7 @@ fn alert(id: &str, kind: Kind, at: u64) -> Alert {
         late: id == "late",
         text: format!("text of {id}"),
         html: None,
+        account: None,
     }
 }
 

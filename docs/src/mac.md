@@ -11,7 +11,7 @@ it again at login.
 |---|---|
 | Data (configuration, cursors, alert history, cereyan's store) | `var/data/` |
 | Logs | `var/logs/lane.log`, `var/logs/api.log` |
-| Secrets, mode 0600, each mounted only into its own container | `var/secrets/lane/telegram_token`, `var/secrets/api/api_token` |
+| Secrets, mode 0600, each folder mounted only into its own container | `var/secrets/lane/telegram_token` and `markets_token`; `var/secrets/api/api_token` and `markets_token` |
 | API | `http://127.0.0.1:8790`, this Mac only |
 
 **It only alerts while the Mac is awake.** A Mac that sleeps or is off sends
@@ -23,12 +23,19 @@ deployment below doesn't have this limit.
 **1. Start Apple container once by hand**, so it can install its kernel:
 `container system start`.
 
-**2. Put the bot token in place** (see [Quick start](quick-start.md#1-create-a-telegram-bot)):
+**2. Put the secrets in place**: the bot token (see
+[Quick start](quick-start.md#1-create-a-telegram-bot)), and galata-markets'
+token for the watcher (its `GALATA_MARKETS_TOKEN_WATCHER`) in both services'
+folders:
 
 ```sh
-mkdir -p var/secrets/lane && chmod 700 var/secrets var/secrets/lane
+mkdir -p var/secrets/lane var/secrets/api && chmod 700 var/secrets var/secrets/lane var/secrets/api
 (umask 077 && printf '%s' '<bot token>' > var/secrets/lane/telegram_token)
+(umask 077 && printf '%s' '<watcher token>' > var/secrets/lane/markets_token)
+(umask 077 && printf '%s' '<watcher token>' > var/secrets/api/markets_token)
 ```
+
+The launcher refuses any other file in either folder.
 
 **3. Install.** This builds the image (several minutes the first time),
 creates `var/secrets/api/api_token` if there is none, checks both services,
@@ -42,13 +49,13 @@ If a precondition is missing, it says which one and loads nothing.
 `scripts/run-container.sh --check lane` (or `api`) checks one service the
 same way.
 
-**4. Write the first configuration** through the API, using the testnet first:
+**4. Write the first configuration** through the API, watching every account galata-markets serves the watcher:
 
 ```sh
 curl -X PUT http://127.0.0.1:8790/config \
   -H "Authorization: Bearer $(cat var/secrets/api/api_token)" \
   -H 'If-Match: "0"' \
-  -d '{"address": "0x…", "network": "testnet", "telegram_chat": "<chat id>"}'
+  -d '{"telegram_chat": "<chat id>", "markets_url": "http://<galata-markets address>:8780"}'
 ```
 
 If a configuration was already written, `If-Match` must carry its version:

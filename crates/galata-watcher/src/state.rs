@@ -1,43 +1,26 @@
-//! What the poll remembers between checks, in `state.json`. Only the poll
-//! writes it; the API reads it to show which levels have fired.
+//! What the minute check remembers between checks, in `state.json`: which
+//! levels have fired, and when it last succeeded. Only the poll writes it;
+//! the API reads it to show which levels have fired. What the stream
+//! remembers is its own, in `stream.json`.
 
 use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 
-use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
 use crate::config::Level;
 use crate::files;
 
-/// How far back each check re-reads fills, so a fill the venue lists late
-/// is not missed. Fills already seen are recognised by trade id.
-pub const OVERLAP_MS: u64 = 5 * 60 * 1000;
-
+/// A `state.json` saved by a watcher that read fills from the venue also
+/// holds its fill cursor and near-liquidation record; they are read past.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct State {
-    /// Fills are read from here minus [`OVERLAP_MS`]. `None` before the first
-    /// check, which starts from its own time and reports nothing older.
-    pub cursor_ms: Option<u64>,
-    /// Trade ids already handled, with the fill's time, inside the overlap.
-    #[serde(default)]
-    pub seen: BTreeMap<u64, u64>,
-    /// The last near-liquidation alert per market.
-    #[serde(default)]
-    pub near: BTreeMap<String, NearSent>,
     /// Levels that have fired, by level id, at the generation they fired at.
     #[serde(default)]
     pub fired: BTreeMap<String, Fired>,
     /// When the last check succeeded.
     pub last_ok_ms: Option<u64>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct NearSent {
-    pub at_ms: u64,
-    #[serde(with = "rust_decimal::serde::str")]
-    pub distance_pct: Decimal,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -68,11 +51,6 @@ impl State {
         self.fired_at(level).is_none()
     }
 
-    /// Forget trade ids older than the overlap needs, measured from `from_ms`.
-    pub fn prune_seen(&mut self, from_ms: u64) {
-        let keep_after = from_ms.saturating_sub(OVERLAP_MS * 2);
-        self.seen.retain(|_, t| *t >= keep_after);
-    }
 }
 
 #[cfg(test)]
@@ -84,7 +62,7 @@ mod tests {
         Level {
             id: "l".into(),
             market: "BTC".into(),
-            price: Decimal::from(58_000),
+            price: rust_decimal::Decimal::from(58_000),
             direction: Direction::Below,
             note: None,
             generation,
@@ -96,18 +74,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.json");
         let mut s = State {
-            cursor_ms: Some(1_000),
             last_ok_ms: Some(2_000),
             ..State::default()
         };
-        s.seen.insert(7, 900);
-        s.near.insert(
-            "ETH".into(),
-            NearSent {
-                at_ms: 5,
-                distance_pct: "13.3".parse().unwrap(),
-            },
-        );
         s.fired.insert("l".into(), Fired { generation: 2, at_ms: 9 });
         s.save(&path).unwrap();
         assert_eq!(State::load(&path).unwrap(), s);
@@ -118,12 +87,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("state.json");
         let s = State {
-            cursor_ms: Some(1),
+            last_ok_ms: Some(1),
             ..State::default()
         };
         s.save(&path).unwrap();
         // What a crash between writing and renaming leaves behind.
-        std::fs::write(dir.path().join(".state.json.tmp-1-0"), b"{\"cursor_ms\": 99, \"se").unwrap();
+        std::fs::write(dir.path().join(".state.json.tmp-1-0"), b"{\"last_ok_ms\": 99, \"fi").unwrap();
         assert_eq!(State::load(&path).unwrap(), s);
     }
 
@@ -139,5 +108,14 @@ mod tests {
         s.fired.insert("l".into(), Fired { generation: 0, at_ms: 9 });
         assert!(!s.is_armed(&level(0)));
         assert!(s.is_armed(&level(1)));
+    }
+
+    #[test]
+    fn a_state_saved_by_the_venue_reading_watcher_still_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        std::fs::write(&path, br#"{"cursor_ms": 5, "seen": {"7": 900}, "near": {}, "fired": {"l": {"generation": 2, "at_ms": 9}}, "last_ok_ms": 2}"#).unwrap();
+        let s = State::load(&path).unwrap();
+        assert_eq!((s.last_ok_ms, s.fired["l"].generation), (Some(2), 2));
     }
 }

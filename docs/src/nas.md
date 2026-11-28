@@ -3,8 +3,8 @@
 The same image, under Docker Compose on a NAS that stays on, so alerts don't
 depend on the Mac. This deployment is written but not yet verified on the
 NAS. The watcher runs as two containers (`lane` and `api`), with a data volume
-and two secret files. It only makes outgoing calls, to
-Hyperliquid and to Telegram, apart from the API port.
+and three secret files. It only makes outgoing calls, to galata-markets and
+to Telegram, apart from the API port.
 
 **1. Find the NAS's CPU.** On the NAS, `uname -m` prints `x86_64` (build
 for `linux/amd64`) or `aarch64` (`linux/arm64`). Building on the NAS itself
@@ -18,6 +18,7 @@ the image's user (uid 10001):
 ```sh
 mkdir -p secrets
 printf '%s' '<bot token>' > secrets/telegram_token
+printf '%s' '<watcher token>' > secrets/markets_token   # galata-markets' GALATA_MARKETS_TOKEN_WATCHER
 openssl rand -hex 32 > secrets/api_token      # galata-desk will need this one
 sudo chown 10001 secrets/*
 chmod 600 secrets/*
@@ -29,14 +30,13 @@ chmod 600 secrets/*
 WATCHER_API_HOST=<NAS address> docker compose up -d --build
 ```
 
-**5. Write the first configuration** through the API (see [Configuration](configuration.md)),
-using the testnet first:
+**5. Write the first configuration** through the API (see [Configuration](configuration.md)):
 
 ```sh
 curl -X PUT http://<NAS address>:8790/config \
   -H "Authorization: Bearer $(cat secrets/api_token)" \
   -H 'If-Match: "0"' \
-  -d '{"address": "0x…", "network": "testnet", "telegram_chat": "<chat id>"}'
+  -d '{"telegram_chat": "<chat id>", "markets_url": "http://<galata-markets address>:8780"}'
 ```
 
 Within a minute, `GET /health` should report a `last_ok_ms`. If the

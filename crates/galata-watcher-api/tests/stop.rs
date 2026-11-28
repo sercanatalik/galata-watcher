@@ -34,7 +34,9 @@ fn sigterm_stops_the_api_cleanly() {
         std::thread::sleep(Duration::from_millis(20));
     };
     assert_eq!(status.code(), Some(0));
-    line.clear();
-    stderr.read_line(&mut line).unwrap();
-    assert!(line.contains("stopped"), "{line}");
+    // Without a galata-markets token the API says so, then still stops.
+    let mut rest = String::new();
+    std::io::Read::read_to_string(&mut stderr, &mut rest).unwrap();
+    assert!(rest.contains("markets_token") || rest.contains("token file"), "{rest}");
+    assert!(rest.lines().last().is_some_and(|l| l.contains("stopped")), "{rest}");
 }

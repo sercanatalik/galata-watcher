@@ -4,17 +4,20 @@ The watcher keeps one configuration, read and written through the [API](api.md).
 
 **The configuration.** `version` and each level's `generation` are set by
 the API, and a writer's values for them are ignored. Leaving out
-`near_liquidation_pct` (2 to 50, default 15), `network`, `digest`,
-`stop_alerts`, `pnl_summary`, `market_update`, `watchlist`, `move_alerts`,
-`move_pct` (0.5 to 10, default 1), `levels` or `markets_url` (galata-markets'
-address, `http://` or `https://`; without it the deployment's health is not
-asked) gives the default. Liquidation and
+`accounts`, `near_liquidation_pct` (2 to 50, default 15), `network`,
+`digest`, `stop_alerts`, `pnl_summary`, `market_update`, `watchlist`,
+`move_alerts`, `move_pct` (0.5 to 10, default 1) or `levels` gives the
+default. `markets_url` is galata-markets' address, `http://` or `https://`:
+everything is read from it, so without it nothing is watched. Liquidation and
 near-liquidation alerts have no off switch, and a field that tries to add
 one is refused.
 
 ```json
 {
-  "address": "0x00000000000000000000000000000000000000aa",
+  "accounts": [
+    { "venue": "hyperliquid", "alias": "main" },
+    { "venue": "derive-xyz", "alias": "owner_s3" }
+  ],
   "network": "mainnet",
   "telegram_chat": "123456789",
   "near_liquidation_pct": "15",
@@ -58,3 +61,19 @@ on or off for every market in the `watchlist`; it is on when left out.
 alert and pins the market again: from 0.5 to 10, 1 when left out. Switching
 move alerts off forgets every pin, so switching them back on pins each market
 afresh, silently.
+
+**Accounts.** Leave `accounts` out to watch every account galata-markets
+serves the watcher, a new Derive subaccount included as soon as it is
+served. Or name some, by venue and alias, as galata-markets lists them
+(`GET /accounts`). An address where an alias belongs is refused, and so is an
+account galata-markets does not list. A configuration saved with an
+`address`, before accounts were named by alias, is refused naming `accounts`:
+write it again without one.
+
+**galata-markets' token.** Both services read the watcher's token for
+galata-markets from a secret of their own, `markets_token`: the lane for the
+stream and the summaries, the API to list the accounts. See
+[On a Mac](mac.md) and [On a NAS](nas.md).
+
+**Network.** `network` is what galata-desk compares with the network it shows
+before drawing the watcher's levels on its charts. It names no endpoint.

@@ -1,9 +1,11 @@
-"""Check the account. Every minute.
+"""Judge the call levels. Every minute.
 
-Each line ``galata-watcher-poll`` prints becomes one ``account.<kind>``
-event carrying the alert; ``rules.py`` sends them. A quiet minute (exit 3)
-completes with nothing emitted. A failed check fails the run, and three in a
-row tell the trader the watcher is broken.
+``galata-watcher-poll`` reads each armed market's high and low since the
+previous check from galata-markets. Each line it prints becomes one
+``account.<kind>`` event carrying the alert; ``rules.py`` sends them. A quiet
+minute (exit 3) completes with nothing emitted. A failed check fails the run,
+and three in a row tell the trader the watcher is broken. Take-profits,
+stop-losses and liquidations come from ``stream.py``, as they happen.
 """
 
 from __future__ import annotations

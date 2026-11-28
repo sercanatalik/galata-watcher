@@ -77,7 +77,7 @@ struct Data {
 impl Data {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("config.json"), json!({"address": "0x0", "telegram_chat": "777"}).to_string()).unwrap();
+        std::fs::write(dir.path().join("config.json"), json!({"telegram_chat": "777"}).to_string()).unwrap();
         std::fs::write(dir.path().join("token"), format!("{TOKEN}\n")).unwrap();
         std::fs::write(dir.path().join("health.json"), json!({"last_error": "venue: the venue answered HTTP 503"}).to_string()).unwrap();
         Data { dir }

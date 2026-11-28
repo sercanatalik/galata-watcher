@@ -1,15 +1,19 @@
 //! The watcher's configuration and alert history over HTTP.
 //!
-//! Four routes, every one behind the bearer token, `/health` included:
+//! Five routes, every one behind the bearer token, `/health` included:
 //!
 //! | Route | Does |
 //! |---|---|
 //! | `GET /config` | the configuration, each level with its state, and an `ETag` of its version |
-//! | `PUT /config` | replace it whole; `If-Match` must name the current version |
+//! | `PUT /config` | replace it whole; `If-Match` must name the current version; named accounts must be ones galata-markets serves |
+//! | `GET /accounts` | the accounts galata-markets serves the watcher, by venue and alias, each with whether it is watched |
 //! | `GET /alerts?since=<ms>` | alerts detected since then, newest first, with delivery state |
 //! | `GET /health` | the last successful check, the last error, the version in use |
 //!
-//! Nothing here talks to the venue. The only file it writes is `config.json`.
+//! Nothing here talks to a venue. The only other service it asks is
+//! galata-markets, at the configuration's `markets_url` with the API's own
+//! copy of the watcher's token, for its accounts. The only file it writes is
+//! `config.json`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -23,6 +27,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use galata_watcher::alert::Alert;
 use galata_watcher::check::Health;
+use galata_watcher::client::{Client, ClientError};
 use galata_watcher::config::{self, Config, StatedLevel};
 use galata_watcher::digest::Delivery;
 use galata_watcher::files::{self, Paths};
@@ -37,6 +42,8 @@ pub struct App {
     token: Arc<String>,
     /// One write at a time, so a version check and its write are one step.
     writing: Arc<Mutex<()>>,
+    /// galata-markets' token for the watcher, where the API was given one.
+    markets_token: Option<Arc<String>>,
 }
 
 impl App {
@@ -45,13 +52,21 @@ impl App {
             paths: Arc::new(paths),
             token: Arc::new(token),
             writing: Arc::new(Mutex::new(())),
+            markets_token: None,
         }
+    }
+
+    /// With galata-markets' token, so the API can list its accounts.
+    pub fn with_markets_token(mut self, token: String) -> Self {
+        self.markets_token = Some(Arc::new(token));
+        self
     }
 }
 
 pub fn router(app: App) -> Router {
     Router::new()
         .route("/config", get(get_config).put(put_config))
+        .route("/accounts", get(get_accounts))
         .route("/alerts", get(get_alerts))
         .route("/health", get(get_health))
         .layer(middleware::from_fn_with_state(app.clone(), require_token))
@@ -113,13 +128,29 @@ fn with_etag(version: u64, body: Value) -> Response {
     response
 }
 
+/// What the lane would refuse in the saved configuration: one saved before
+/// accounts were named by alias still holds an address.
+fn saved_problems(paths: &Paths) -> Vec<String> {
+    match files::read_json::<Value>(&paths.config()) {
+        Ok(Some(doc)) => config::check(&doc).err().unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
 async fn get_config(Extract(app): Extract<App>) -> Response {
     let state = match State::load(&app.paths.state()) {
         Ok(s) => s,
         Err(e) => return internal(e),
     };
     match current(&app.paths) {
-        Ok(Some(config)) => with_etag(config.version, view(&config, &state)),
+        Ok(Some(config)) => {
+            let mut doc = view(&config, &state);
+            let problems = saved_problems(&app.paths);
+            if !problems.is_empty() {
+                doc["problems"] = json!(problems);
+            }
+            with_etag(config.version, doc)
+        }
         Ok(None) => {
             let mut r = (StatusCode::NOT_FOUND, axum::Json(json!({"error": "no configuration yet: PUT one with If-Match: \"0\""}))).into_response();
             r.headers_mut().insert(header::ETAG, etag(0));
@@ -164,6 +195,25 @@ async fn put_config(Extract(app): Extract<App>, headers: HeaderMap, body: Body) 
         Ok(c) => c,
         Err(problems) => return (StatusCode::UNPROCESSABLE_ENTITY, axum::Json(json!({"problems": problems}))).into_response(),
     };
+    // Named accounts must be ones galata-markets serves the watcher: asked
+    // now, so a typo is refused rather than watched in silence.
+    if let Some(named) = &checked.config.accounts {
+        if checked.config.markets_url.is_none() {
+            return (StatusCode::UNPROCESSABLE_ENTITY, axum::Json(json!({"problems": ["`accounts`: naming accounts needs `markets_url`, galata-markets' address, to check them against"]}))).into_response();
+        }
+        let client = match markets(&app, &checked.config) {
+            Ok(c) => c,
+            Err(r) => return *r,
+        };
+        let listed = match client.accounts().await {
+            Ok(l) => l.accounts.iter().map(|a| a.account()).collect::<Vec<_>>(),
+            Err(e) => return error(StatusCode::BAD_GATEWAY, format!("the named accounts could not be checked: {e}")),
+        };
+        let problems = config::unserved(named, &listed);
+        if !problems.is_empty() {
+            return (StatusCode::UNPROCESSABLE_ENTITY, axum::Json(json!({"problems": problems}))).into_response();
+        }
+    }
     let state = match State::load(&app.paths.state()) {
         Ok(s) => s,
         Err(e) => return internal(e),
@@ -238,5 +288,51 @@ async fn get_health(Extract(app): Extract<App>) -> Response {
     match files::read_json::<Health>(&app.paths.health()) {
         Ok(h) => axum::Json(h.unwrap_or_default()).into_response(),
         Err(e) => internal(e),
+    }
+}
+
+fn error(status: StatusCode, message: impl Into<String>) -> Response {
+    (status, axum::Json(json!({"error": message.into()}))).into_response()
+}
+
+/// galata-markets, as the saved configuration and the API's token reach it.
+fn markets(app: &App, config: &Config) -> Result<Client, Box<Response>> {
+    let Some(url) = config.markets_url.as_deref() else {
+        return Err(Box::new(error(StatusCode::CONFLICT, "the configuration has no `markets_url`: galata-markets' address is needed to list its accounts")));
+    };
+    let Some(token) = app.markets_token.as_deref() else {
+        return Err(Box::new(error(StatusCode::SERVICE_UNAVAILABLE, "the API was given no galata-markets token (markets_token)")));
+    };
+    Ok(Client::new(url, token))
+}
+
+fn unanswered(e: &ClientError) -> Response {
+    error(StatusCode::BAD_GATEWAY, e.to_string())
+}
+
+/// `GET /accounts`: galata-markets' `/v1/accounts` for the watcher, each
+/// account by venue and alias, never an address.
+async fn get_accounts(Extract(app): Extract<App>) -> Response {
+    let config = match current(&app.paths) {
+        Ok(Some(c)) => c,
+        Ok(None) => return error(StatusCode::NOT_FOUND, "no configuration yet: galata-markets' address comes with the first one"),
+        Err(e) => return internal(e),
+    };
+    let client = match markets(&app, &config) {
+        Ok(c) => c,
+        Err(r) => return *r,
+    };
+    match client.accounts().await {
+        Ok(listed) => {
+            let watched = |a: &galata_watcher::client::AccountRef| config.accounts.as_ref().is_none_or(|named| named.contains(a));
+            let rows: Vec<Value> = listed
+                .accounts
+                .iter()
+                .map(|a| json!({"venue": a.venue, "alias": a.alias, "kinds": a.kinds, "watched": watched(&a.account())}))
+                .collect();
+            let watching = if config.accounts.is_some() { "named" } else { "all" };
+            axum::Json(json!({"accounts": rows, "watching": watching, "stream_reached": listed.stream_reached})).into_response()
+        }
+        Err(e) => unanswered(&e),
     }
 }

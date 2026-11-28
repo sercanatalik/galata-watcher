@@ -11,10 +11,11 @@ file of its own.
 
 **The exit code is the tools' interface**, read by table:
 
-    tool                 0          1                2            3
-    galata-watcher-poll  alerts     Broken           BadArgument  nothing new
-    galata-notify        sent       NotDelivered     BadArgument  —
-    anything else        Broken
+    tool                   0          1                2            3
+    galata-watcher-poll    alerts     Broken           BadArgument  nothing new
+    galata-watcher-stream  done       Broken           BadArgument  nothing to follow
+    galata-notify          sent       NotDelivered     BadArgument  —
+    anything else          Broken
 
 ``3`` from the poll is success with nothing to say, not a failure: a quiet
 minute is the normal case.
@@ -64,8 +65,16 @@ class NotDelivered(Refused):
 
 TABLES = {
     "galata-watcher-poll": {1: Broken, 2: BadArgument},
+    "galata-watcher-stream": {1: Broken, 2: BadArgument},
     "galata-notify": {1: NotDelivered, 2: BadArgument},
 }
+
+
+# Tools whose exit 3 is success with nothing to say.
+QUIET = {"galata-watcher-poll", "galata-watcher-stream"}
+
+# How many of a followed tool's log lines a failure carries.
+KEPT = 40
 
 
 def job_env() -> dict[str, str]:
@@ -96,7 +105,7 @@ def run(tool: str, args: list[str], stdin: str | None = None) -> str:
         text=True,
     )
     code = finished.returncode
-    if code == 0 or (code == NOTHING and tool == "galata-watcher-poll"):
+    if code == 0 or (code == NOTHING and tool in QUIET):
         return finished.stdout or ""
     said = ((finished.stdout or "") + (finished.stderr or "")).strip()
     raise table.get(code, Broken)(f"{tool} exited {code}\n{said}")
@@ -105,3 +114,57 @@ def run(tool: str, args: list[str], stdin: str | None = None) -> str:
 def alerts(printed: str) -> list[dict]:
     """The alerts the poll printed, one JSON object per line."""
     return [json.loads(line) for line in printed.splitlines() if line.strip()]
+
+
+def follow(tool: str, args: list[str], on_alert) -> str:
+    """Run a tool that runs until it is done, handing each alert it prints to
+    ``on_alert`` as it is printed (``galata-watcher-stream``, design D1).
+
+    The tool prints JSON lines: ``{"alert": {...}}``, and ``{"mark": n}``
+    once every alert before it is printed. **A mark is written back on the
+    tool's standard input only after ``on_alert`` has returned for every alert
+    before it**, so the tool saves its place only once the lane holds each
+    alert. Anything else it prints is its log, kept for a failure's message.
+
+    Its standard error is read with its output, so neither pipe fills while
+    the other is read. Returns the log's last line when the tool ends well;
+    raises a :class:`Refused` from the tool's table when it does not.
+    """
+    table = TABLES[tool]
+    process = subprocess.Popen(
+        [str(binary(tool)), "--data", str(DATA), *args],
+        cwd=str(LANE),
+        env=job_env(),
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+    )
+    said: list[str] = []
+    try:
+        for line in process.stdout:
+            message = None
+            if line.startswith("{"):
+                try:
+                    message = json.loads(line)
+                except json.JSONDecodeError:
+                    message = None
+            if isinstance(message, dict) and "alert" in message:
+                on_alert(message["alert"])
+            elif isinstance(message, dict) and "mark" in message:
+                try:
+                    process.stdin.write(f"{message['mark']}\n")
+                    process.stdin.flush()
+                except BrokenPipeError:
+                    break
+            elif line.strip():
+                print(line.rstrip())
+                said = (said + [line.rstrip()])[-KEPT:]
+    finally:
+        if process.stdin:
+            process.stdin.close()
+        code = process.wait()
+    if code == 0 or (code == NOTHING and tool in QUIET):
+        return said[-1] if said else ""
+    raise table.get(code, Broken)(f"{tool} exited {code}\n" + "\n".join(said))

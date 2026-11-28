@@ -94,6 +94,7 @@ fn health_alert(id: String, kind: Kind, service: &str, now_ms: u64, message: &Me
         late: false,
         text: String::new(),
         html: None,
+        account: None,
     }
     .with_message(message)
 }
@@ -304,7 +305,6 @@ mod tests {
     fn volume(url: Option<&str>) -> (tempfile::TempDir, Paths) {
         let dir = tempfile::tempdir().unwrap();
         let mut config = serde_json::json!({
-            "address": "0x00000000000000000000000000000000000000AA",
             "telegram_chat": "12345",
             "near_liquidation_pct": "15"
         });

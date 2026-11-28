@@ -1,74 +1,128 @@
-//! One PnL summary against a fake venue answering with recorded fixtures:
-//! what it says, that it is sent once per slot, and what it saves.
+//! One PnL summary against a local stand-in for galata-markets holding
+//! recorded points (`pnl-summary`, task 5.2): Hyperliquid's windows from its
+//! recorded `portfolio` answer, Derive's value change from its recorded value
+//! history, both put through galata-datawatch's adapters
+//! (`tests/fixtures/README.md`). What it says, that it is sent once per slot,
+//! and what it saves.
 
-use galata_desk_core::venue::{Info, Transport, VenueError};
+mod support;
+
+use std::sync::{Arc, Mutex};
+
 use galata_watcher::alert::{Alert, Kind};
+use galata_watcher::check::Markets;
+use galata_watcher::client;
 use galata_watcher::files::{self, Paths};
 use galata_watcher::pnl::{self, Sent};
+use rust_decimal::Decimal;
 use serde_json::{Value, json};
+use support::{Held, Shared};
 
-const ME: &str = "0x00000000000000000000000000000000000000aa";
 const DAY: u64 = 24 * 60 * 60 * 1000;
 /// The BTC fixture's 05:00 UTC candle on 2026-11-17, a day before `now`.
 const CANDLE_05_00: u64 = 1_794_891_600_000;
+/// 14:02 in Tokyo on 2026-11-18: inside the 14:00 slot.
+const NOW: u64 = CANDLE_05_00 + DAY + 2 * 60_000;
 
-fn fixture(name: &str) -> Value {
-    let text = std::fs::read_to_string(format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap();
-    serde_json::from_str(&text).unwrap()
+fn fixture(name: &str) -> String {
+    std::fs::read_to_string(format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
 }
 
-#[derive(Clone)]
-struct Venue {
-    down: bool,
+/// A recorded file of envelopes, as rows in the projection's columns.
+fn recorded(name: &str) -> Vec<(String, Value)> {
+    fixture(name)
+        .lines()
+        .map(|l| client::envelope_rows(0, &serde_json::from_str(l).unwrap()).unwrap())
+        .flat_map(|e| e.rows.into_iter().map(move |r| (e.kind.clone(), Value::Object(r))))
+        .collect()
 }
 
-impl Transport for Venue {
-    async fn post(&self, body: Value) -> Result<Vec<u8>, VenueError> {
-        if self.down {
-            return Err(VenueError::Unreachable("no connection".into()));
-        }
-        let answer = match body["type"].as_str().unwrap_or("") {
-            "perpDexs" => json!([null]),
-            "clearinghouseState" => fixture("clearinghouseState.json"),
-            "portfolio" => fixture("portfolio.json"),
-            "userFillsByTime" | "userFunding" => json!([]),
-            "userFills" => fixture("userFillsByTime_triggers.json"),
-            "candleSnapshot" if body["req"]["coin"] == "BTC" => fixture("candleSnapshot_BTC.json"),
-            "candleSnapshot" => json!([]),
-            other => panic!("unexpected query {other}"),
-        };
-        Ok(serde_json::to_vec(&answer).unwrap())
+/// Derive's recorded value history, its newest point moved to half an hour
+/// before `NOW` and the others with it: the values as recorded, the times as
+/// a deployment reading it now would hold them.
+fn derive_values() -> Vec<(String, Value)> {
+    let rows = recorded("stream/derive_value_history.jsonl");
+    let newest = rows.iter().map(|(_, r)| r["at_micros"].as_i64().unwrap()).max().unwrap();
+    let shift = (NOW as i64 - 30 * 60_000) * 1_000 - newest;
+    rows.into_iter()
+        .map(|(k, mut r)| {
+            for f in ["at_micros", "recv_micros"] {
+                r[f] = json!(r[f].as_i64().unwrap() + shift);
+            }
+            (k, r)
+        })
+        .collect()
+}
+
+fn held() -> Shared {
+    let held: Shared = Arc::new(Mutex::new(Held::default()));
+    {
+        let mut h = held.lock().unwrap();
+        h.account("hyperliquid", "main");
+        h.account("derive-xyz", "owner_s3");
+        // Recorded points: Hyperliquid's stated windows, Derive's value.
+        let points = |rows: Vec<(String, Value)>| rows.into_iter().map(|(_, r)| r).collect::<Vec<_>>();
+        h.add_history("hyperliquid", "main", "pnl_history", points(recorded("stream/hyperliquid_pnl_history.jsonl")));
+        h.add_history("derive-xyz", "owner_s3", "pnl_history", points(derive_values()));
+        // The recorded trigger fills, for the last trades.
+        let fills: Vec<Value> = recorded("stream/hyperliquid_triggers.jsonl").into_iter().filter(|(k, _)| k == "fills").map(|(_, r)| r).collect();
+        h.add_history("hyperliquid", "main", "fills", fills);
+        // The recorded positions, as galata-markets' rows state them.
+        let state: Value = serde_json::from_str(&fixture("clearinghouseState.json")).unwrap();
+        let rows: Vec<Value> = state["assetPositions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| {
+                let p = &p["position"];
+                let size: Decimal = p["szi"].as_str().unwrap().parse().unwrap();
+                let value: Decimal = p["positionValue"].as_str().unwrap().parse().unwrap();
+                support::row("hyperliquid", "main", NOW, json!({"ticker": p["coin"], "size": p["szi"], "mark": (value / size.abs()).to_string(),
+                    "position_value": p["positionValue"], "liquidation_price": p["liquidationPx"]}))
+            })
+            .collect();
+        h.set_now("hyperliquid", "main", "positions", rows);
+        h.set_now("derive-xyz", "owner_s3", "position_state", vec![]);
+        // BTC's tape a day ago; no other market's.
+        let candles: Vec<Value> = serde_json::from_str::<Vec<Value>>(&fixture("candleSnapshot_BTC.json"))
+            .unwrap()
+            .iter()
+            .map(|c| json!({"start_micros": c["t"].as_u64().unwrap() * 1_000, "close": c["c"]}))
+            .collect();
+        h.candles.insert("BTC".into(), candles);
     }
+    held
 }
 
 /// Tokyo, so the fixture's 05:00 UTC is 14:00 local, outside quiet hours.
-fn data() -> (tempfile::TempDir, Paths) {
-    let dir = tempfile::tempdir().unwrap();
+async fn setup(extra: Value) -> (Shared, tempfile::TempDir, Paths, Markets) {
+    let held = held();
+    let url = support::serve(held.clone()).await;
+    let mut config = json!({"digest": {"time": "07:00", "zone": "Asia/Tokyo"}});
+    for (k, v) in extra.as_object().unwrap() {
+        config[k] = v.clone();
+    }
+    let (dir, token) = support::data(&url, config);
     let paths = Paths::new(dir.path());
-    files::write_json(
-        &paths.config(),
-        &json!({"address": ME, "telegram_chat": "1", "digest": {"time": "07:00", "zone": "Asia/Tokyo"}}),
-    )
-    .unwrap();
-    (dir, paths)
+    let markets = Markets::new(&paths, token);
+    (held, dir, paths, markets)
 }
 
 #[tokio::test]
-async fn a_summary_is_made_once_per_slot() {
-    let (_d, paths) = data();
-    let now = CANDLE_05_00 + DAY + 2 * 60_000; // 14:02 in Tokyo
-    let info = Info::new(Venue { down: false });
+async fn one_hyperliquid_accounts_summary_is_its_stated_windows_once_per_slot() {
+    let (held, _d, paths, m) = setup(json!({"accounts": [{"venue": "hyperliquid", "alias": "main"}]})).await;
 
-    let outcome = pnl::run(&info, &paths, now).await.unwrap().expect("the 14:00 slot is due");
+    let outcome = pnl::run(&m, &paths, NOW).await.unwrap().expect("the 14:00 slot is due");
     let a = &outcome.alert;
     assert_eq!(a.id, "pnl-2026-11-18T14:00");
     assert_eq!(a.kind, Kind::PnlSummary);
     let lines: Vec<&str> = a.text.lines().collect();
     assert_eq!(
         &lines[..5],
-        ["PnL summary, 14:00", "24h -$8,027", "30D +$72,487", "All-time +$4,416,429", "Open positions:"]
+        ["PnL summary, 14:00", "24h -$8,027", "30D +$72,487", "All-time +$4,416,429", "Open positions:"],
+        "the recorded windows, as the venue states them"
     );
-    // BTC has a price a day ago in the fixture; the others do not.
+    // BTC has a price a day ago on the tape; the others do not.
     assert!(lines[5].starts_with("BTC short ") && !lines[5].ends_with("n/a"), "{}", a.text);
     assert_eq!(lines[6], "ETH short n/a");
     assert!(!a.text.contains("Closed / other"), "a position without a price drops it");
@@ -78,7 +132,7 @@ async fn a_summary_is_made_once_per_slot() {
     let html = a.html.as_deref().expect("sent as HTML");
     assert!(html.starts_with("📊 <b>PnL summary, 14:00</b>\n<blockquote><code>"), "{html}");
     assert!(!html.contains("<pre>"), "no copy button over the figures: {html}");
-    assert!(html.contains("<b>Last trades</b>\n<blockquote><code>"), "{html}");
+    assert!(held.lock().unwrap().asked.iter().all(|q| !q.contains("owner_s3")), "a named account only");
 
     pnl::commit(&paths, &outcome).unwrap();
     let saved: Vec<Alert> = files::read_lines(&paths.alerts()).unwrap();
@@ -86,35 +140,53 @@ async fn a_summary_is_made_once_per_slot() {
     let sent: Sent = files::read_json(&paths.pnl()).unwrap().unwrap();
     assert_eq!(sent.last_slot.as_deref(), Some("2026-11-18T14:00"));
 
-    assert!(pnl::run(&info, &paths, now + 60_000).await.unwrap().is_none(), "not twice for one slot");
+    assert!(pnl::run(&m, &paths, NOW + 60_000).await.unwrap().is_none(), "not twice for one slot");
 }
 
 #[tokio::test]
-async fn nothing_is_asked_of_the_venue_when_no_slot_is_due() {
-    let (_d, paths) = data();
-    let quiet = CANDLE_05_00 + DAY + 10 * 60 * 60 * 1000; // 00:00 in Tokyo
-    let info = Info::new(Venue { down: true });
-    assert!(pnl::run(&info, &paths, quiet).await.unwrap().is_none());
+async fn every_watched_account_has_its_windows_and_derives_are_its_value_change() {
+    let (_held, _d, paths, m) = setup(json!({})).await;
+    let a = pnl::run(&m, &paths, NOW).await.unwrap().expect("due").alert;
+    let lines: Vec<&str> = a.text.lines().collect();
+    assert_eq!(&lines[..5], ["PnL summary, 14:00", "main:", "24h -$8,027", "30D +$72,487", "All-time +$4,416,429"]);
+
+    // The recorded value history spans fifteen hours: no day or month
+    // window, and all time is the newest value less the first.
+    let values: Vec<(i64, Decimal)> = derive_values()
+        .iter()
+        .map(|(_, r)| (r["at_micros"].as_i64().unwrap(), r["account_value"].as_str().unwrap().parse().unwrap()))
+        .collect();
+    let first = values.iter().min_by_key(|(t, _)| *t).unwrap().1;
+    let newest = values.iter().max_by_key(|(t, _)| *t).unwrap().1;
+    let all_time = galata_watcher::daypnl::usd(newest - first);
+    assert_eq!(&lines[5..9], ["owner_s3, value change:", "24h n/a", "30D n/a", &format!("All-time {all_time}")], "{}", a.text);
+    // Only main holds positions: they need no account named.
+    assert_eq!(lines[9], "Open positions:");
+    assert!(lines[10].starts_with("BTC short -$"), "{}", a.text);
 }
 
 #[tokio::test]
-async fn a_venue_failure_saves_nothing() {
-    let (_d, paths) = data();
-    let now = CANDLE_05_00 + DAY + 2 * 60_000;
-    let info = Info::new(Venue { down: true });
-    assert!(pnl::run(&info, &paths, now).await.is_err());
+async fn nothing_is_asked_when_no_slot_is_due() {
+    let (held, _d, paths, m) = setup(json!({})).await;
+    held.lock().unwrap().down = true;
+    let quiet = NOW + 10 * 60 * 60 * 1000; // 00:02 in Tokyo
+    assert!(pnl::run(&m, &paths, quiet).await.unwrap().is_none());
+    assert!(held.lock().unwrap().asked.is_empty());
+}
+
+#[tokio::test]
+async fn a_galata_markets_failure_saves_nothing() {
+    let (held, _d, paths, m) = setup(json!({})).await;
+    held.lock().unwrap().down = true;
+    assert!(pnl::run(&m, &paths, NOW).await.is_err());
     assert!(files::read_json::<Sent>(&paths.pnl()).unwrap().is_none());
 }
 
 #[tokio::test]
 async fn switched_off_nothing_is_asked_and_nothing_saved() {
-    let (_d, paths) = data();
-    let mut config: serde_json::Value = files::read_json(&paths.config()).unwrap().unwrap();
-    config["pnl_summary"] = json!(false);
-    files::write_json(&paths.config(), &config).unwrap();
-    let now = CANDLE_05_00 + DAY + 2 * 60_000; // 14:02 in Tokyo, a due slot
-    // A venue that is down: any question to it would fail the run.
-    let info = Info::new(Venue { down: true });
-    assert!(pnl::run(&info, &paths, now).await.unwrap().is_none());
+    let (held, _d, paths, m) = setup(json!({"pnl_summary": false})).await;
+    held.lock().unwrap().down = true;
+    assert!(pnl::run(&m, &paths, NOW).await.unwrap().is_none());
     assert!(files::read_json::<Sent>(&paths.pnl()).unwrap().is_none());
+    assert!(held.lock().unwrap().asked.is_empty());
 }

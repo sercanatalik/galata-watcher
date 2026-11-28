@@ -1,0 +1,623 @@
+//! Alerts from galata-markets' account stream (`move-watcher-onto-markets`,
+//! design D1 to D3), decided without a network: [`StreamState::handle`] takes
+//! one event's rows, [`StreamState::tick`] what time alone settles.
+//!
+//! - **A fill is classified by its order's update** (D2), which the fill's
+//!   order id names: a trigger order whose type is a take-profit or a stop is
+//!   alerted; an ordinary order's fill is not. Hyperliquid words the type
+//!   (`Stop Market`, `Take Profit Limit`); Derive states a `trigger_type`
+//!   (`stoploss`, `takeprofit`).
+//! - **An order's fills are one alert.** They are held until the order says it
+//!   is filled and they account for all of it, or until [`COMBINE_MS`] pass
+//!   without another, so fills of one order arriving within ten seconds of
+//!   each other are combined.
+//! - **A fill whose order no update has named** waits [`HOLD_MS`] for one,
+//!   then is alerted unclassified rather than dropped.
+//! - **A liquidation** (D3, D9) is a fill marked `liquidated`, alerted per
+//!   account and market, or a Derive subaccount's margin stated
+//!   `under_liquidation`, alerted once until it is no longer stated so.
+//! - **Near liquidation** (D3) is a Hyperliquid position's mark within the
+//!   configured distance of its liquidation price, or a Derive subaccount's
+//!   net maintenance margin within that share of its value, each rate-limited
+//!   as [`nearliq::due`] says.
+//!
+//! The state is kept in `stream.json` with the last event it handled, so a
+//! restart resumes after that event, and anything held is held across it.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+use std::path::Path;
+
+use rust_decimal::Decimal;
+use serde::{Deserialize, Serialize};
+
+use crate::alert::{self, Alert, Kind, LATE_MS, Side};
+use crate::client::{self, AccountRef, LiveEvent, Row};
+use crate::config::Config;
+use crate::files;
+use crate::nearliq::{self, NearSent};
+
+/// An order's fills arriving within this of each other are one alert.
+pub const COMBINE_MS: u64 = 10_000;
+/// A liquidation's fills arrive together; they are held this long for the
+/// rest of them.
+pub const LIQUIDATION_MS: u64 = 2_000;
+/// How long a fill waits for its order's update before it is alerted
+/// unclassified.
+pub const HOLD_MS: u64 = 10 * 60 * 1000;
+/// How long an order's update is remembered: a stop rests for days before it
+/// fills, and its fill's own update comes with the fill.
+pub const ORDER_MEMORY_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+/// How long a handled fill is remembered, so history read again after a
+/// restart does not alert it twice.
+pub const FILL_MEMORY_MS: u64 = 2 * 24 * 60 * 60 * 1000;
+
+/// The kinds the stream follows. Hyperliquid's positions and Derive's
+/// subaccount margin are the state near-liquidation is read from; neither
+/// venue publishes the other's.
+pub const KINDS: [&str; 4] = ["fills", "order_updates", "positions", "margin_state"];
+
+/// The alert kind for a fill of a Hyperliquid trigger order of this type:
+/// a type starting `Take Profit` is a take-profit, any other containing
+/// `Stop` (`Trailing Stop Market` among them) a stop-loss, and any other is
+/// reported unclassified rather than dropped.
+pub fn trigger_kind(order_type: &str) -> Kind {
+    if order_type.starts_with("Take Profit") {
+        Kind::TakeProfit
+    } else if order_type.contains("Stop") {
+        Kind::StopLoss
+    } else {
+        Kind::TriggerUnclassified
+    }
+}
+
+/// What an order is, as far as alerts care.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Trigger {
+    Ordinary,
+    TakeProfit,
+    StopLoss,
+    Unclassified,
+}
+
+impl Trigger {
+    /// From an order update's row. Derive states a trigger type apart from
+    /// the order type; Hyperliquid's order type is the trigger's.
+    pub fn of(row: &Row) -> Trigger {
+        if let Some(t) = client::text(row, "trigger_type").map(str::to_ascii_lowercase) {
+            return if t.contains("take") {
+                Trigger::TakeProfit
+            } else if t.contains("stop") {
+                Trigger::StopLoss
+            } else {
+                Trigger::Unclassified
+            };
+        }
+        // Hyperliquid's type names the trigger whatever `is_trigger` says: a
+        // stop that has triggered is stated filled with `is_trigger` false
+        // (measured in Hyperliquid's recorded order history).
+        let order_type = client::text(row, "order_type").unwrap_or("");
+        if order_type.starts_with("Take Profit") || order_type.contains("Stop") {
+            return Trigger::from_kind(trigger_kind(order_type));
+        }
+        match client::flag(row, "is_trigger") {
+            Some(true) => Trigger::Unclassified,
+            _ => Trigger::Ordinary,
+        }
+    }
+
+    /// What an order is, from what it was and its newest update: an order
+    /// once stated a trigger stays one.
+    fn merged(self, before: Option<Trigger>) -> Trigger {
+        match (self, before) {
+            (Trigger::Ordinary, Some(earlier)) => earlier,
+            (now, _) => now,
+        }
+    }
+
+    fn from_kind(kind: Kind) -> Trigger {
+        match kind {
+            Kind::TakeProfit => Trigger::TakeProfit,
+            Kind::StopLoss => Trigger::StopLoss,
+            _ => Trigger::Unclassified,
+        }
+    }
+
+    fn kind(self) -> Option<Kind> {
+        match self {
+            Trigger::Ordinary => None,
+            Trigger::TakeProfit => Some(Kind::TakeProfit),
+            Trigger::StopLoss => Some(Kind::StopLoss),
+            Trigger::Unclassified => Some(Kind::TriggerUnclassified),
+        }
+    }
+}
+
+/// An order as its newest update stated it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OrderSeen {
+    pub trigger: Trigger,
+    #[serde(default, with = "opt_dec")]
+    pub size: Option<Decimal>,
+    #[serde(default, with = "opt_dec")]
+    pub remaining: Option<Decimal>,
+    /// When the update was handled.
+    pub seen_ms: u64,
+    /// The venue's time for the change it states: an older update handled
+    /// later does not replace a newer one.
+    #[serde(default)]
+    pub at_ms: u64,
+    /// How far along its life the status is, which orders two updates of
+    /// one time: Hyperliquid states a stop triggered and filled at the same
+    /// millisecond.
+    #[serde(default)]
+    pub stage: u8,
+}
+
+/// `open` before `triggered` before anything final (`filled`, `canceled`…).
+fn stage(status: Option<&str>) -> u8 {
+    match status.map(str::to_ascii_lowercase).as_deref() {
+        None | Some("open" | "untriggered" | "resting" | "new") => 0,
+        Some("triggered") => 1,
+        Some(_) => 2,
+    }
+}
+
+impl OrderSeen {
+    /// The whole order has filled and `filled` accounts for all of it.
+    fn accounted_by(&self, filled: Decimal) -> bool {
+        match (self.size, self.remaining) {
+            (Some(size), Some(remaining)) => size > Decimal::ZERO && remaining.is_zero() && filled >= size,
+            _ => false,
+        }
+    }
+}
+
+/// Fills not yet alerted: one order's, or one market's liquidation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Held {
+    pub account: AccountRef,
+    /// The order id, or `None` for a liquidation.
+    pub order_id: Option<String>,
+    pub market: String,
+    pub side: Side,
+    /// Whether the position the fills closed or reduced was long.
+    pub long: bool,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub size: Decimal,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub notional: Decimal,
+    /// The newest fill's venue time.
+    pub event_ms: u64,
+    /// The first fill's trade id: a stable part of the alert's id.
+    pub first_trade_id: String,
+    /// When the first and newest fills were handled.
+    pub first_handled_ms: u64,
+    pub last_handled_ms: u64,
+}
+
+impl Held {
+    fn price(&self) -> Decimal {
+        if self.size.is_zero() {
+            Decimal::ZERO
+        } else {
+            (self.notional / self.size).round_dp(8).normalize()
+        }
+    }
+}
+
+/// What the stream remembers, in `stream.json`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct StreamState {
+    /// The account stream position of the last event handled: the stream is
+    /// resumed after it.
+    pub last_id: Option<u64>,
+    /// When galata-markets received that event: history is read from here
+    /// after downtime.
+    pub last_event_ms: Option<u64>,
+    /// Orders by `venue/alias/order_id`.
+    #[serde(default)]
+    pub orders: BTreeMap<String, OrderSeen>,
+    /// Fills held, by `venue/alias/order_id` or `liq/venue/alias/market`.
+    #[serde(default)]
+    pub held: BTreeMap<String, Held>,
+    /// Fills handled, by `venue/alias/order_id/trade_id`, with their time.
+    #[serde(default)]
+    pub fills: BTreeMap<String, u64>,
+    /// Derive subaccounts stated under liquidation and alerted, by
+    /// `venue/alias`.
+    #[serde(default)]
+    pub under_liquidation: BTreeSet<String>,
+    /// The last near-liquidation alert per position (`venue/alias/market`)
+    /// or subaccount (`venue/alias`).
+    #[serde(default)]
+    pub near: BTreeMap<String, NearSent>,
+}
+
+impl StreamState {
+    pub fn load(path: &Path) -> io::Result<Self> {
+        Ok(files::read_json(path)?.unwrap_or_default())
+    }
+
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        files::write_json(path, self)
+    }
+
+    /// One event off the live stream. An event at or before the last one
+    /// handled is not handled again.
+    pub fn handle_event(&mut self, event: &LiveEvent, config: &Config, now_ms: u64) -> Vec<Alert> {
+        if self.last_id.is_some_and(|last| event.id <= last) {
+            return Vec::new();
+        }
+        let alerts = self.handle(&event.account, &event.kind, &event.rows, config, now_ms);
+        self.last_id = Some(event.id);
+        self.last_event_ms = Some((event.recv_micros.max(0) / 1_000) as u64);
+        alerts
+    }
+
+    /// One kind's rows of one account, from the stream or from history.
+    pub fn handle(&mut self, account: &AccountRef, kind: &str, rows: &[Row], config: &Config, now_ms: u64) -> Vec<Alert> {
+        let mut out = Vec::new();
+        match kind {
+            "order_updates" => {
+                for row in rows {
+                    let Some(order_id) = client::text(row, "order_id") else { continue };
+                    let key = order_key(account, order_id);
+                    let (at_ms, stage) = (client::time_ms(row), stage(client::text(row, "status")));
+                    let before = self.orders.get(&key).cloned();
+                    let trigger = Trigger::of(row).merged(before.as_ref().map(|o| o.trigger));
+                    let seen = match before {
+                        // An older update: only what kind of order it was counts.
+                        Some(newer) if (newer.at_ms, newer.stage) > (at_ms, stage) => OrderSeen { trigger, seen_ms: now_ms, ..newer },
+                        _ => OrderSeen {
+                            trigger,
+                            size: client::dec(row, "size"),
+                            remaining: client::dec(row, "remaining"),
+                            seen_ms: now_ms,
+                            at_ms,
+                            stage,
+                        },
+                    };
+                    self.orders.insert(key.clone(), seen);
+                    out.extend(self.settle(&key, config, now_ms, false));
+                }
+            }
+            "fills" => {
+                for row in rows {
+                    if let Some(key) = self.hold_fill(account, row, now_ms) {
+                        out.extend(self.settle(&key, config, now_ms, false));
+                    }
+                }
+            }
+            "positions" => out.extend(self.near_positions(account, rows, config, now_ms)),
+            "margin_state" => out.extend(self.subaccounts(account, rows, config, now_ms)),
+            _ => {}
+        }
+        out
+    }
+
+    /// What time settles: fills whose wait is over. Forgets orders and fills
+    /// older than their memory.
+    pub fn tick(&mut self, config: &Config, now_ms: u64) -> Vec<Alert> {
+        let keys: Vec<String> = self.held.keys().cloned().collect();
+        let mut out = Vec::new();
+        for key in keys {
+            out.extend(self.settle(&key, config, now_ms, true));
+        }
+        self.orders.retain(|_, o| now_ms.saturating_sub(o.seen_ms) < ORDER_MEMORY_MS);
+        self.fills.retain(|_, t| now_ms.saturating_sub(*t) < FILL_MEMORY_MS);
+        out
+    }
+
+    /// Add one fill to what is held. `None` for a fill handled before.
+    fn hold_fill(&mut self, account: &AccountRef, row: &Row, now_ms: u64) -> Option<String> {
+        let order_id = client::text(row, "order_id")?;
+        let trade_id = client::text(row, "trade_id")?;
+        let (size, price) = (client::dec(row, "size")?, client::dec(row, "price")?);
+        let fill_key = format!("{}/{trade_id}", order_key(account, order_id));
+        let time = client::time_ms(row);
+        if self.fills.contains_key(&fill_key) {
+            return None;
+        }
+        self.fills.insert(fill_key, now_ms);
+        let market = client::market(row);
+        let side = if client::text(row, "side") == Some("bid") { Side::Buy } else { Side::Sell };
+        let liquidated = client::flag(row, "liquidated") == Some(true);
+        let key = if liquidated {
+            format!("liq/{}/{market}", account.path())
+        } else {
+            order_key(account, order_id)
+        };
+        // A fill that reduces a long sells; Hyperliquid also words it.
+        let long = match client::text(row, "direction") {
+            Some(d) if d.contains("Long") => true,
+            Some(d) if d.contains("Short") => false,
+            _ => side == Side::Sell,
+        };
+        let held = self.held.entry(key.clone()).or_insert_with(|| Held {
+            account: account.clone(),
+            order_id: (!liquidated).then(|| order_id.to_string()),
+            market: market.clone(),
+            side,
+            long,
+            size: Decimal::ZERO,
+            notional: Decimal::ZERO,
+            event_ms: time,
+            first_trade_id: trade_id.to_string(),
+            first_handled_ms: now_ms,
+            last_handled_ms: now_ms,
+        });
+        held.size += size;
+        held.notional += size * price;
+        held.event_ms = held.event_ms.max(time);
+        held.last_handled_ms = now_ms;
+        Some(key)
+    }
+
+    /// Alert what is held under `key` if it is settled, or drop it if it is
+    /// not worth an alert. `waited` is whether the time to wait is judged.
+    fn settle(&mut self, key: &str, config: &Config, now_ms: u64, waited: bool) -> Vec<Alert> {
+        let Some(held) = self.held.get(key) else { return Vec::new() };
+        let quiet = now_ms.saturating_sub(held.last_handled_ms);
+        let Some(order_id) = held.order_id.clone() else {
+            // A liquidation: once the rest of its fills have had time to come.
+            if waited && quiet >= LIQUIDATION_MS {
+                let held = self.held.remove(key).expect("present");
+                return vec![liquidation_alert(&held, now_ms)];
+            }
+            return Vec::new();
+        };
+        let kind = match self.orders.get(&order_key(&held.account, &order_id)) {
+            Some(order) => match order.trigger.kind() {
+                None => {
+                    // An ordinary order: nothing to say.
+                    self.held.remove(key);
+                    return Vec::new();
+                }
+                Some(kind) if order.accounted_by(held.size) => kind,
+                Some(kind) if waited && quiet >= COMBINE_MS => kind,
+                Some(_) => return Vec::new(),
+            },
+            None if waited && now_ms.saturating_sub(held.first_handled_ms) >= HOLD_MS => Kind::FillUnclassified,
+            None => return Vec::new(),
+        };
+        let held = self.held.remove(key).expect("present");
+        if matches!(kind, Kind::TakeProfit | Kind::StopLoss) && !config.stop_alerts {
+            return Vec::new();
+        }
+        vec![fill_alert(kind, &order_id, &held, now_ms)]
+    }
+
+    fn near_positions(&mut self, account: &AccountRef, rows: &[Row], config: &Config, now_ms: u64) -> Vec<Alert> {
+        let mut out = Vec::new();
+        for row in rows {
+            let (Some(size), Some(mark), Some(liquidation)) = (client::dec(row, "size"), client::dec(row, "mark"), client::dec(row, "liquidation_price")) else {
+                continue;
+            };
+            if size.is_zero() || mark <= Decimal::ZERO {
+                continue;
+            }
+            let pct = ((mark - liquidation).abs() / mark) * Decimal::ONE_HUNDRED;
+            let market = client::market(row);
+            let key = format!("{}/{market}", account.path());
+            if !nearliq::due(&mut self.near, &key, pct, config.near_liquidation_pct, now_ms) {
+                continue;
+            }
+            out.push(
+                Alert {
+                    id: format!("near-{}-{}-{market}-{now_ms}", account.venue, account.alias),
+                    kind: Kind::NearLiquidation,
+                    market: market.clone(),
+                    side: Some(if size.is_sign_positive() { Side::Buy } else { Side::Sell }),
+                    size: None,
+                    price: Some(mark.round_dp(6).normalize()),
+                    event_ms: now_ms,
+                    detected_ms: now_ms,
+                    late: false,
+                    text: String::new(),
+                    html: None,
+                    account: Some(account.path()),
+                }
+                .with_message(&alert::near_position_message(&account.alias, &market, mark, liquidation, pct)),
+            );
+        }
+        out
+    }
+
+    fn subaccounts(&mut self, account: &AccountRef, rows: &[Row], config: &Config, now_ms: u64) -> Vec<Alert> {
+        let mut out = Vec::new();
+        let key = account.path();
+        for row in rows {
+            let event_ms = client::time_ms(row);
+            match client::flag(row, "under_liquidation") {
+                Some(true) if self.under_liquidation.insert(key.clone()) => {
+                    let late = now_ms.saturating_sub(event_ms) > LATE_MS;
+                    out.push(
+                        Alert {
+                            id: format!("liq-{}-{}-{event_ms}", account.venue, account.alias),
+                            kind: Kind::Liquidation,
+                            market: String::new(),
+                            side: None,
+                            size: None,
+                            price: None,
+                            event_ms,
+                            detected_ms: now_ms,
+                            late,
+                            text: String::new(),
+                            html: None,
+                            account: Some(key.clone()),
+                        }
+                        .with_message(&alert::subaccount_liquidation_message(&account.alias, late, event_ms)),
+                    );
+                }
+                Some(false) => {
+                    self.under_liquidation.remove(&key);
+                }
+                _ => {}
+            }
+            // Under liquidation, the liquidation alert says it all.
+            if self.under_liquidation.contains(&key) {
+                continue;
+            }
+            let (Some(value), Some(maintenance)) = (client::dec(row, "value"), client::dec(row, "maintenance_margin")) else {
+                continue;
+            };
+            if value <= Decimal::ZERO {
+                continue;
+            }
+            let pct = maintenance / value * Decimal::ONE_HUNDRED;
+            if !nearliq::due(&mut self.near, &key, pct, config.near_liquidation_pct, now_ms) {
+                continue;
+            }
+            out.push(
+                Alert {
+                    id: format!("near-{}-{}-{now_ms}", account.venue, account.alias),
+                    kind: Kind::NearLiquidation,
+                    market: String::new(),
+                    side: None,
+                    size: None,
+                    price: None,
+                    event_ms: now_ms,
+                    detected_ms: now_ms,
+                    late: false,
+                    text: String::new(),
+                    html: None,
+                    account: Some(key.clone()),
+                }
+                .with_message(&alert::near_subaccount_message(&account.alias, value, maintenance, pct)),
+            );
+        }
+        out
+    }
+}
+
+fn order_key(account: &AccountRef, order_id: &str) -> String {
+    format!("{}/{order_id}", account.path())
+}
+
+fn fill_alert(kind: Kind, order_id: &str, held: &Held, now_ms: u64) -> Alert {
+    let late = now_ms.saturating_sub(held.event_ms) > LATE_MS;
+    let prefix = match kind {
+        Kind::TakeProfit => "tp",
+        Kind::StopLoss => "sl",
+        Kind::TriggerUnclassified => "trigger",
+        _ => "fill",
+    };
+    let a = &held.account;
+    Alert {
+        id: format!("{prefix}-{}-{}-{order_id}", a.venue, a.alias),
+        kind,
+        market: held.market.clone(),
+        side: Some(held.side),
+        size: Some(held.size.normalize()),
+        price: Some(held.price()),
+        event_ms: held.event_ms,
+        detected_ms: now_ms,
+        late,
+        text: String::new(),
+        html: None,
+        account: Some(a.path()),
+    }
+    .with_message(&alert::order_fill_message(kind, &a.alias, &held.market, held.side, held.size, held.price(), late, held.event_ms))
+}
+
+fn liquidation_alert(held: &Held, now_ms: u64) -> Alert {
+    let late = now_ms.saturating_sub(held.event_ms) > LATE_MS;
+    let a = &held.account;
+    Alert {
+        id: format!("liq-{}-{}-{}-{}", a.venue, a.alias, held.market, held.first_trade_id),
+        kind: Kind::Liquidation,
+        market: held.market.clone(),
+        side: Some(held.side),
+        size: Some(held.size.normalize()),
+        price: Some(held.price()),
+        event_ms: held.event_ms,
+        detected_ms: now_ms,
+        late,
+        text: String::new(),
+        html: None,
+        account: Some(a.path()),
+    }
+    .with_message(&alert::position_liquidated_message(&a.alias, &held.market, held.long, held.size, held.price(), late, held.event_ms))
+}
+
+mod opt_dec {
+    use rust_decimal::Decimal;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(v: &Option<Decimal>, s: S) -> Result<S::Ok, S::Error> {
+        match v {
+            Some(d) => s.serialize_str(&d.normalize().to_string()),
+            None => s.serialize_none(),
+        }
+    }
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Decimal>, D::Error> {
+        let v: Option<String> = Option::deserialize(d)?;
+        Ok(v.and_then(|s| s.parse().ok()))
+    }
+}
+
+// ---- what the stream follows, and what it missed ----------------------------
+
+/// The accounts to follow: those named, or every account galata-markets
+/// serves the watcher.
+pub async fn watched(config: &Config, client: &client::Client) -> Result<Vec<AccountRef>, client::ClientError> {
+    match &config.accounts {
+        Some(named) => Ok(named.clone()),
+        None => Ok(client.accounts().await?.accounts.iter().map(|a| a.account()).collect()),
+    }
+}
+
+/// How far before the last event handled history is read again, for an event
+/// galata-markets received late.
+pub const CATCH_UP_OVERLAP_MS: u64 = 5 * 60 * 1000;
+/// The longest window galata-markets answers.
+pub const CATCH_UP_MAX_MS: u64 = 30 * 24 * 60 * 60 * 1000;
+
+/// **Everything since the last event handled, from galata-markets' history**
+/// (`watcher-liveness`): each account's order updates, then its fills, in
+/// time order. A fill handled before is not alerted again, and an event from
+/// more than three minutes ago is alerted late. Returns the alerts and the
+/// stream position the live stream continues after: never before the last
+/// event handled.
+///
+/// Nothing is read before a first start: the stream begins at its own time
+/// and reports nothing older, as the minute check always has.
+pub async fn catch_up(
+    state: &mut StreamState,
+    client: &client::Client,
+    accounts: &[AccountRef],
+    config: &Config,
+    now_ms: u64,
+) -> Result<(Vec<Alert>, Option<u64>), client::ClientError> {
+    let Some(last) = state.last_event_ms else {
+        return Ok((Vec::new(), state.last_id));
+    };
+    let from = last.saturating_sub(CATCH_UP_OVERLAP_MS).max(now_ms.saturating_sub(CATCH_UP_MAX_MS));
+    let (from_us, to_us) = ((from * 1_000) as i64, ((now_ms + 1) * 1_000) as i64);
+    let mut position: Option<u64> = None;
+    let mut read = Vec::new();
+    for kind in ["order_updates", "fills"] {
+        for account in accounts {
+            let h = match client.history(account, kind, from_us, to_us).await {
+                Ok(h) => h,
+                // An account no source holds anything of yet.
+                Err(client::ClientError::Refused { status: 404, .. }) => continue,
+                Err(e) => return Err(e),
+            };
+            position = Some(position.map_or(h.position, |p| p.min(h.position)));
+            read.push((account.clone(), kind, h.rows));
+        }
+    }
+    let mut alerts = Vec::new();
+    for (account, kind, mut rows) in read {
+        rows.sort_by_key(client::time_ms);
+        alerts.extend(state.handle(&account, kind, &rows, config, now_ms));
+    }
+    let after = match (state.last_id, position) {
+        (Some(last), Some(p)) => Some(last.max(p)),
+        (last, p) => last.or(p),
+    };
+    Ok((alerts, after))
+}

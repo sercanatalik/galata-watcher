@@ -97,6 +97,10 @@ pub struct Alert {
     /// in alerts recorded before messages were formatted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub html: Option<String>,
+    /// The account it is about, `venue/alias`, for an account alert from
+    /// galata-markets. Never an address.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
 }
 
 impl Alert {
@@ -225,6 +229,81 @@ pub fn near_message(market: &str, mark: Decimal, liquidation: Decimal, distance_
 
 pub fn near_text(market: &str, mark: Decimal, liquidation: Decimal, distance_pct: Decimal) -> String {
     near_message(market, mark, liquidation, distance_pct).plain()
+}
+
+/// A filled take-profit, stop-loss or unclassified fill of one account's
+/// order: `BTC stop-loss filled on main: sold 0.5 at 61,240`.
+#[allow(clippy::too_many_arguments)]
+pub fn order_fill_message(kind: Kind, account: &str, market: &str, side: Side, size: Decimal, price: Decimal, late: bool, event_ms: u64) -> Message {
+    let (what, icon) = match kind {
+        Kind::TakeProfit => ("take-profit filled", "🟢"),
+        Kind::StopLoss => ("stop-loss filled", "🔴"),
+        Kind::TriggerUnclassified => ("trigger fill (unclassified)", "⚪"),
+        _ => ("fill (unclassified)", "⚪"),
+    };
+    Message::new().icon(icon).line(with_late(
+        late,
+        event_ms,
+        vec![
+            bold(format!("{market} {what}")),
+            text(format!(" on {account}: {} ", side.past())),
+            code(amount(size)),
+            text(" at "),
+            code(amount(price)),
+        ],
+    ))
+}
+
+/// A position of one account liquidated: `SOL long LIQUIDATED on main: 3 at 140`.
+pub fn position_liquidated_message(account: &str, market: &str, long: bool, size: Decimal, price: Decimal, late: bool, event_ms: u64) -> Message {
+    Message::new().icon("🚨").line(with_late(
+        late,
+        event_ms,
+        vec![
+            bold(format!("{market} {} LIQUIDATED", if long { "long" } else { "short" })),
+            text(format!(" on {account}: ")),
+            code(amount(size)),
+            text(" at "),
+            code(amount(price)),
+        ],
+    ))
+}
+
+/// A Derive subaccount stated under liquidation: the venue liquidates the
+/// subaccount, not one position.
+pub fn subaccount_liquidation_message(account: &str, late: bool, event_ms: u64) -> Message {
+    Message::new()
+        .icon("🚨")
+        .line(with_late(late, event_ms, vec![bold(format!("{account} UNDER LIQUIDATION")), text(": the venue is liquidating the subaccount")]))
+}
+
+/// A position of one account near its liquidation price.
+pub fn near_position_message(account: &str, market: &str, mark: Decimal, liquidation: Decimal, distance_pct: Decimal) -> Message {
+    Message::new().icon("⚠️").line(vec![
+        bold(format!("{market} near liquidation")),
+        text(format!(" on {account}: mark ")),
+        code(amount(mark.round_dp(6))),
+        text(", liquidation "),
+        code(amount(liquidation.round_dp(6))),
+        text(", "),
+        bold(format!("{}% away", distance_pct.round_dp(1).normalize())),
+    ])
+}
+
+/// A Derive subaccount whose net maintenance margin is a small share of its
+/// value: `owner_s3 near liquidation: value 10,000, net maintenance margin
+/// 1,200, 12% of value`. The one alert that names a value, as
+/// `account-alerts` requires of it.
+pub fn near_subaccount_message(account: &str, value: Decimal, maintenance: Decimal, pct: Decimal) -> Message {
+    Message::new().icon("⚠️").line(vec![
+        bold(format!("{account} near liquidation")),
+        text(": value "),
+        code(amount(value.round_dp(2))),
+        text(", net maintenance margin "),
+        code(amount(maintenance.round_dp(2))),
+        text(", "),
+        bold(format!("{}% of value", pct.round_dp(1).normalize())),
+    ])
 }
 
 pub fn level_message(market: &str, word: &str, price: Decimal, note: Option<&str>) -> Message {
