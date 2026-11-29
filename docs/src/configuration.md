@@ -6,7 +6,7 @@ The watcher keeps one configuration, read and written through the [API](api.md).
 the API, and a writer's values for them are ignored. Leaving out
 `accounts`, `near_liquidation_pct` (2 to 50, default 15), `network`,
 `digest`, `stop_alerts`, `pnl_summary`, `market_update`, `move_alerts`,
-`move_pct` (0.5 to 10, default 1) or `levels` gives the default. A
+`move_pct` (0.5 to 10, default 1), `telegram_topics` or `levels` gives the default. A
 `watchlist` an older galata-desk still writes is accepted and ignored. `markets_url` is galata-markets' address, `http://` or `https://`:
 everything is read from it, so without it nothing is watched. Liquidation and
 near-liquidation alerts have no off switch, and a field that tries to add
@@ -20,6 +20,7 @@ one is refused.
   ],
   "network": "mainnet",
   "telegram_chat": "123456789",
+  "telegram_topics": { "risk": 2, "markets": 3, "book": 4, "ops": 5 },
   "near_liquidation_pct": "15",
   "digest": { "time": "07:00", "zone": "Europe/Istanbul" },
   "stop_alerts": true,
@@ -34,6 +35,11 @@ one is refused.
   ]
 }
 ```
+
+**Telegram topics.** `telegram_topics` maps a topic (`risk`, `markets`,
+`book`, `ops`) to its thread id in the group `telegram_chat` names. A topic
+name other than those four, or a thread id that is not a whole number above
+0, is refused. 1 is General's id. See below.
 
 **Levels.** A read gives each level `"state": "armed"` or `"fired"`, and
 `fired_at` (milliseconds) once it has fired. To re-arm a fired level, write it
@@ -77,3 +83,39 @@ stream and the summaries, the API to list the accounts. See
 
 **Network.** `network` is what galata-desk compares with the network it shows
 before drawing the watcher's levels on its charts. It names no endpoint.
+
+## Topics: a quiet phone
+
+Every message has a topic, decided by its kind:
+
+| Topic | Messages | On the phone |
+|---|---|---|
+| `risk` | take-profit and stop-loss fills, unclassified fills, liquidations, near liquidation, call levels | keep on |
+| `markets` | the market update, move alerts | mute |
+| `book` | the PnL summary, the daily digest | mute |
+| `ops` | the deployment's health, "watcher broken" and "recovered" | keep on |
+
+In a private chat with the bot they all arrive together. To give each its
+own thread, which can be muted on its own:
+
+1. Create a Telegram group, turn on **Topics** in its settings, and add the
+   bot as a member.
+2. Create four topics: risk, markets, book and ops.
+3. In each topic, copy a message's link. It reads
+   `https://t.me/c/<group>/<thread>/<message>`: the middle number is the
+   topic's thread id.
+4. The group's chat id is `-100` followed by `<group>`, for example
+   `-1001234567890`.
+5. Write `telegram_chat` as that id and `telegram_topics` as the thread ids,
+   for example `"telegram_topics": {"risk": 2, "markets": 3, "book": 4, "ops": 5}`.
+6. In Telegram on the phone, mute markets and book.
+
+A topic left out of `telegram_topics` goes to the group's General topic.
+So does a message to a topic that has been deleted or closed: it is sent
+again to General at once, and its delivery is recorded as having fallen
+back. No message is lost to routing.
+
+**Going back.** Remove `telegram_topics`, or set `telegram_chat` back to the
+private chat. Both are a configuration write. A watcher older than topics
+refuses a configuration that has `telegram_topics`, so remove it before
+installing an older version.

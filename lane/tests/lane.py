@@ -49,6 +49,21 @@ def an_alert_with_html_is_sent_as_html(tools):
     assert call["stdin"] == "<b>sl-1</b>"
 
 
+def an_alert_is_sent_to_the_topic_it_carries(tools):
+    tools.acts("galata-watcher-poll", (0, f"{alert_line('liq-1', 'liquidation', topic='risk')}|"
+                                          f"{alert_line('pnl-1', 'pnl_summary', html='<b>pnl</b>', topic='book')}"))
+    assert watch_the_account() == "2 alert(s)"
+    sent = [c["argv"][2:] for c in tools.calls("galata-notify") if "--alert-id" in c["argv"]]
+    assert sent == [["--alert-id", "liq-1", "--topic", "risk"], ["--alert-id", "pnl-1", "--html", "--topic", "book"]]
+
+
+def an_alert_without_a_topic_is_sent_without_one(tools):
+    tools.acts("galata-watcher-poll", (0, alert_line("sl-1")))
+    watch_the_account()
+    [call] = [c for c in tools.calls("galata-notify") if "--alert-id" in c["argv"]]
+    assert "--topic" not in call["argv"], "an older poll's alert: galata-notify sends it to General"
+
+
 def a_quiet_minute_emits_nothing_and_succeeds(tools):
     tools.acts("galata-watcher-poll", (3, ""))
     assert watch_the_account() == "0 alert(s)"
@@ -58,7 +73,7 @@ def a_quiet_minute_emits_nothing_and_succeeds(tools):
 def a_successful_check_asks_notify_whether_to_say_recovered(tools):
     tools.acts("galata-watcher-poll", (3, ""))
     watch_the_account()
-    assert [c["argv"][2:] for c in tools.calls("galata-notify")] == [["--liveness", "ok"]]
+    assert [c["argv"][2:] for c in tools.calls("galata-notify")] == [["--liveness", "ok", "--topic", "ops"]]
 
 
 def a_broken_check_fails_the_run_and_asks_notify_to_say_broken(tools):
@@ -67,7 +82,7 @@ def a_broken_check_fails_the_run_and_asks_notify_to_say_broken(tools):
         watch_the_account()
     # Offline, cereyan does not apply `after_consecutive`; the server does
     # (see the rule spec test below, and the server test).
-    assert [c["argv"][2:] for c in tools.calls("galata-notify")] == [["--liveness", "broken"]]
+    assert [c["argv"][2:] for c in tools.calls("galata-notify")] == [["--liveness", "broken", "--topic", "ops"]]
 
 
 def a_bad_configuration_is_a_bad_argument(tools):

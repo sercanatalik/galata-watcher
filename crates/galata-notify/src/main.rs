@@ -1,8 +1,8 @@
 //! galata-notify: send one message to the trader's Telegram chat.
 //!
 //! ```text
-//! galata-notify --data /data --alert-id ID [--html]  < message
-//! galata-notify --data /data --liveness broken|ok
+//! galata-notify --data /data --alert-id ID [--html] [--topic NAME]  < message
+//! galata-notify --data /data --liveness broken|ok [--topic NAME]
 //! ```
 //!
 //! With `--html` the message is Telegram's HTML subset and is sent with
@@ -10,10 +10,18 @@
 //! again as plain text, tags removed, so a formatting mistake never costs
 //! an alert.
 //!
+//! With `--topic` the message is posted in that forum topic of the chat: the
+//! thread id is `config.json`'s `telegram_topics.<NAME>`. A topic with no
+//! thread id there, an id of 1 (General's), or no `--topic` at all, posts to
+//! the chat without a thread, which in a group with topics is General. If
+//! Telegram answers that the topic's thread is gone or closed, the message is
+//! sent again at once to General. A routing slip never costs a message.
+//!
 //! The chat id comes from `config.json`. The bot token is read from a file
 //! of its own (`/run/secrets/telegram_token` unless `--token-file` says
 //! otherwise), because the lane starts every tool with an empty environment.
-//! Every outcome is appended to `notify/deliveries.jsonl`.
+//! Every outcome is appended to `notify/deliveries.jsonl`, with the topic
+//! asked for, the thread used (absent: General) and whether it fell back.
 //!
 //! `--liveness broken` sends "watcher broken" (with the last check's error
 //! from `health.json`) only when the `notify/broken` flag is absent, then
@@ -50,18 +58,20 @@ struct Args {
     data: PathBuf,
     mode: Mode,
     html: bool,
+    topic: Option<String>,
     token_file: PathBuf,
     api_base: String,
     backoff: Duration,
 }
 
-const USAGE: &str = "usage: galata-notify --data DIR (--alert-id ID [--html] < message | --liveness broken|ok) [--token-file PATH]";
+const USAGE: &str = "usage: galata-notify --data DIR (--alert-id ID [--html] < message | --liveness broken|ok) [--topic NAME] [--token-file PATH]";
 
 fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut data = None;
     let mut alert_id = None;
     let mut liveness = None;
     let mut html = false;
+    let mut topic = None;
     let mut token_file = PathBuf::from(TOKEN_FILE);
     let mut api_base = TELEGRAM.to_string();
     let mut backoff = Duration::from_secs(1);
@@ -73,6 +83,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--alert-id" => alert_id = Some(value("--alert-id")?),
             "--liveness" => liveness = Some(value("--liveness")?),
             "--html" => html = true,
+            "--topic" => topic = Some(value("--topic")?),
             "--token-file" => token_file = PathBuf::from(value("--token-file")?),
             "--api-base" => api_base = value("--api-base")?,
             "--backoff-ms" => {
@@ -97,6 +108,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
         data: data.ok_or("--data is required")?,
         mode,
         html,
+        topic,
         token_file,
         api_base,
         backoff,
@@ -111,11 +123,24 @@ struct Delivery<'a> {
     at_ms: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
+    /// The topic asked for.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    topic: Option<&'a str>,
+    /// The thread it was last sent to; absent for General.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thread: Option<u64>,
+    /// Telegram refused the topic's thread and it was sent to General.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    fell_back: bool,
 }
 
 #[derive(Deserialize)]
 struct Config {
     telegram_chat: serde_json::Value,
+    /// Read leniently: the watcher's configuration check refuses a bad one,
+    /// and a value that is not a thread id here sends to General.
+    #[serde(default)]
+    telegram_topics: serde_json::Value,
 }
 
 #[derive(Deserialize, Default)]
@@ -127,14 +152,21 @@ fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
 }
 
-fn chat_id(data: &Path) -> Result<String, String> {
+/// The chat, and the thread of `topic` in it: `None` for General.
+fn destination(data: &Path, topic: Option<&str>) -> Result<(String, Option<u64>), String> {
     let text = fs::read_to_string(data.join("config.json")).map_err(|e| format!("config.json: {e}"))?;
     let config: Config = serde_json::from_str(&text).map_err(|e| format!("config.json: {e}"))?;
-    match config.telegram_chat {
-        serde_json::Value::String(s) if !s.trim().is_empty() => Ok(s.trim().to_string()),
-        serde_json::Value::Number(n) => Ok(n.to_string()),
-        _ => Err("config.json: `telegram_chat` is missing".into()),
-    }
+    let chat = match config.telegram_chat {
+        serde_json::Value::String(s) if !s.trim().is_empty() => s.trim().to_string(),
+        serde_json::Value::Number(n) => n.to_string(),
+        _ => return Err("config.json: `telegram_chat` is missing".into()),
+    };
+    let thread = topic
+        .and_then(|t| config.telegram_topics.get(t))
+        .and_then(serde_json::Value::as_u64)
+        // Telegram refuses thread 1, General's, by id.
+        .filter(|&id| id > 1);
+    Ok((chat, thread))
 }
 
 fn token(path: &Path) -> Result<String, String> {
@@ -161,6 +193,13 @@ fn describe(e: &reqwest::Error) -> String {
 /// Telegram's word for a message whose markup it could not read.
 const UNPARSABLE: &str = "can't parse entities";
 
+/// Telegram's words for a forum topic that can no longer be posted in.
+const THREAD_GONE: [&str; 3] = ["message thread not found", "TOPIC_CLOSED", "TOPIC_DELETED"];
+
+fn thread_gone(e: &str) -> bool {
+    THREAD_GONE.iter().any(|w| e.contains(w))
+}
+
 /// HTML as plain text: tags dropped, the three escapes undone.
 fn strip_html(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
@@ -176,11 +215,22 @@ fn strip_html(html: &str) -> String {
     out.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
 }
 
-async fn send_once(client: &reqwest::Client, base: &str, token: &str, chat: &str, text: &str, html: bool) -> Result<(), String> {
+async fn send_once(
+    client: &reqwest::Client,
+    base: &str,
+    token: &str,
+    chat: &str,
+    thread: Option<u64>,
+    text: &str,
+    html: bool,
+) -> Result<(), String> {
     let url = format!("{base}/bot{token}/sendMessage");
     let mut body = json!({ "chat_id": chat, "text": text, "disable_web_page_preview": true });
     if html {
         body["parse_mode"] = json!("HTML");
+    }
+    if let Some(id) = thread {
+        body["message_thread_id"] = json!(id);
     }
     let response = client
         .post(url)
@@ -199,37 +249,51 @@ async fn send_once(client: &reqwest::Client, base: &str, token: &str, chat: &str
     }
 }
 
-/// Send with retries, backing off between attempts. HTML that Telegram
-/// cannot parse is sent again at once as plain text.
-async fn send(args: &Args, token: &str, chat: &str, text: &str) -> Result<(), String> {
+/// Where a message ended up: the thread it was last sent to (`None`:
+/// General) and whether its topic was refused on the way.
+struct Route {
+    thread: Option<u64>,
+    fell_back: bool,
+}
+
+/// Send with retries, backing off between attempts. Within an attempt, a
+/// thread Telegram says is gone is dropped for General, and HTML it cannot
+/// parse is sent as plain text, each at once and each at most once.
+async fn send(args: &Args, token: &str, chat: &str, thread: Option<u64>, text: &str) -> (Result<(), String>, Route) {
+    let mut route = Route { thread, fell_back: false };
     let mut html = args.html;
     let mut text = text.to_string();
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(10))
-        .build()
-        .map_err(|_| "the HTTP client could not be built".to_string())?;
+    let client = match reqwest::Client::builder().timeout(Duration::from_secs(10)).build() {
+        Ok(c) => c,
+        Err(_) => return (Err("the HTTP client could not be built".to_string()), route),
+    };
     let mut last = String::new();
     for attempt in 0..=RETRIES {
         if attempt > 0 {
             tokio::time::sleep(args.backoff * 2u32.pow(attempt - 1)).await;
         }
-        match send_once(&client, &args.api_base, token, chat, &text, html).await {
-            Ok(()) => return Ok(()),
-            Err(e) if html && e.contains(UNPARSABLE) => {
-                html = false;
-                text = strip_html(&text);
-                match send_once(&client, &args.api_base, token, chat, &text, false).await {
-                    Ok(()) => return Ok(()),
-                    Err(e) => last = e,
+        loop {
+            match send_once(&client, &args.api_base, token, chat, route.thread, &text, html).await {
+                Ok(()) => return (Ok(()), route),
+                Err(e) if route.thread.is_some() && thread_gone(&e) => {
+                    route.thread = None;
+                    route.fell_back = true;
+                }
+                Err(e) if html && e.contains(UNPARSABLE) => {
+                    html = false;
+                    text = strip_html(&text);
+                }
+                Err(e) => {
+                    last = e;
+                    break;
                 }
             }
-            Err(e) => last = e,
         }
     }
-    Err(last)
+    (Err(last), route)
 }
 
-fn record(data: &Path, alert_id: &str, outcome: &Result<(), String>) -> std::io::Result<()> {
+fn record(data: &Path, alert_id: &str, topic: Option<&str>, route: &Route, outcome: &Result<(), String>) -> std::io::Result<()> {
     let dir = data.join("notify");
     fs::create_dir_all(&dir)?;
     let line = serde_json::to_string(&Delivery {
@@ -237,6 +301,9 @@ fn record(data: &Path, alert_id: &str, outcome: &Result<(), String>) -> std::io:
         delivered: outcome.is_ok(),
         at_ms: now_ms(),
         error: outcome.as_ref().err().cloned(),
+        topic,
+        thread: route.thread,
+        fell_back: route.fell_back,
     })?;
     let mut f = fs::OpenOptions::new().create(true).append(true).open(dir.join("deliveries.jsonl"))?;
     f.write_all(line.as_bytes())?;
@@ -271,7 +338,7 @@ async fn run(args: Args) -> ExitCode {
         }
     };
 
-    let (chat, token) = match (chat_id(&args.data), token(&args.token_file)) {
+    let ((chat, thread), token) = match (destination(&args.data, args.topic.as_deref()), token(&args.token_file)) {
         (Ok(c), Ok(t)) => (c, t),
         (Err(e), _) | (_, Err(e)) => {
             eprintln!("{e}");
@@ -279,8 +346,8 @@ async fn run(args: Args) -> ExitCode {
         }
     };
 
-    let outcome = send(&args, &token, &chat, &text).await;
-    if let Err(e) = record(&args.data, &alert_id, &outcome) {
+    let (outcome, route) = send(&args, &token, &chat, thread, &text).await;
+    if let Err(e) = record(&args.data, &alert_id, args.topic.as_deref(), &route, &outcome) {
         eprintln!("deliveries.jsonl: {e}");
     }
     match outcome {
@@ -331,6 +398,37 @@ mod tests {
         assert!(args("--data d --alert-id a --html").unwrap().html);
         assert!(!args("--data d --alert-id a").unwrap().html);
         assert!(args("--data d --liveness ok --html").is_err());
+    }
+
+    #[test]
+    fn a_topic_is_optional_and_goes_with_either_mode() {
+        assert_eq!(args("--data d --alert-id a").unwrap().topic, None);
+        assert_eq!(args("--data d --alert-id a --topic risk").unwrap().topic.as_deref(), Some("risk"));
+        assert_eq!(args("--data d --liveness broken --topic ops").unwrap().topic.as_deref(), Some("ops"));
+        assert!(args("--data d --alert-id a --topic").is_err());
+    }
+
+    #[test]
+    fn a_topic_resolves_to_its_thread_or_to_general() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |v: serde_json::Value| fs::write(dir.path().join("config.json"), v.to_string()).unwrap();
+        write(json!({"telegram_chat": "-1001", "telegram_topics": {"risk": 42, "ops": 1, "book": "x"}}));
+        let thread = |t: Option<&str>| destination(dir.path(), t).unwrap().1;
+        assert_eq!(thread(Some("risk")), Some(42));
+        assert_eq!(thread(Some("ops")), None, "1 is General");
+        assert_eq!(thread(Some("book")), None, "not a thread id: General");
+        assert_eq!(thread(Some("markets")), None, "not configured: General");
+        assert_eq!(thread(Some("anything")), None, "unknown: General");
+        assert_eq!(thread(None), None);
+        write(json!({"telegram_chat": "777"}));
+        assert_eq!(destination(dir.path(), Some("risk")).unwrap(), ("777".to_string(), None), "no topics: as before");
+    }
+
+    #[test]
+    fn a_gone_or_closed_thread_is_recognised() {
+        assert!(thread_gone("Telegram answered 400: Bad Request: message thread not found"));
+        assert!(thread_gone("Telegram answered 400: Bad Request: TOPIC_CLOSED"));
+        assert!(!thread_gone("Telegram answered 429: Too Many Requests: retry later"));
     }
 
     #[test]

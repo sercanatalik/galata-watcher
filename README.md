@@ -218,7 +218,8 @@ the API, and a writer's values for them are ignored. Leaving out
 `digest`, `stop_alerts`, `pnl_summary`, `market_update` or `levels` gives
 the default. A `watchlist` an older galata-desk still writes is accepted and
 ignored. `markets_url` is required for anything but the
-first write. Liquidation and
+first write. `telegram_topics` is optional: see
+[Topics](#topics-a-quiet-phone). Liquidation and
 near-liquidation alerts have no off switch, and a field that tries to add
 one is refused.
 
@@ -227,6 +228,7 @@ one is refused.
 {
   "network": "mainnet",
   "telegram_chat": "123456789",
+  "telegram_topics": { "risk": 2, "markets": 3, "book": 4, "ops": 5 },
   "near_liquidation_pct": "15",
   "digest": { "time": "07:00", "zone": "Europe/Istanbul" },
   "stop_alerts": true,
@@ -298,6 +300,37 @@ draws the watcher's levels on its charts. It names no endpoint.
 
 A leaked bot token can only send messages as this bot. To replace it, send
 `/revoke` to `@BotFather`.
+
+### Topics: a quiet phone
+
+Every message has a topic, decided by its kind:
+
+| Topic | Messages | On the phone |
+|---|---|---|
+| `risk` | take-profit and stop-loss fills, unclassified fills, liquidations, near liquidation, call levels | keep on |
+| `markets` | the market update, move alerts | mute |
+| `book` | the PnL summary, the daily digest | mute |
+| `ops` | the deployment's health, "watcher broken" and "recovered" | keep on |
+
+In a private chat with the bot they all arrive together. To give each its
+own thread, which can be muted on its own:
+
+1. Create a Telegram group, turn on **Topics** in its settings, and add the
+   bot as a member.
+2. Create four topics: risk, markets, book and ops.
+3. In each topic, copy a message's link. It reads
+   `https://t.me/c/<group>/<thread>/<message>`: the middle number is the
+   topic's thread id.
+4. The group's chat id is `-100` followed by `<group>`, for example
+   `-1001234567890`.
+5. Write `telegram_chat` as that id and `telegram_topics` as the thread ids,
+   for example `"telegram_topics": {"risk": 2, "markets": 3, "book": 4, "ops": 5}`.
+6. In Telegram on the phone, mute markets and book.
+
+A topic left out of `telegram_topics` goes to the group's General topic.
+So does a message to a topic that has been deleted or closed: it is sent
+again to General at once, and its delivery is recorded as having fallen
+back. No message is lost to routing.
 
 ## Running on a Mac with Apple container
 

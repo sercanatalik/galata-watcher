@@ -219,6 +219,30 @@ async fn move_settings_are_written_and_read_back() {
 }
 
 #[tokio::test]
+async fn telegram_topics_are_written_and_read_back() {
+    let api = Api::with_config(1);
+    let mut doc = config();
+    doc["telegram_topics"] = json!({"risk": 42, "ops": 45});
+    let (status, _, _) = api.put(Some("\"1\""), doc).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, _, read) = api.get("/config").await;
+    assert_eq!(read["telegram_topics"], json!({"risk": 42, "ops": 45}));
+}
+
+#[tokio::test]
+async fn an_unknown_telegram_topic_is_422_naming_it_and_changes_nothing() {
+    let api = Api::with_config(1);
+    let mut doc = config();
+    doc["telegram_topics"] = json!({"alerts": 42});
+    let (status, _, body) = api.put(Some("\"1\""), doc).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(body["problems"][0].as_str().unwrap().starts_with("`telegram_topics.alerts`"), "{body}");
+    let (_, _, read) = api.get("/config").await;
+    assert_eq!(read["version"], json!(1));
+    assert!(read.get("telegram_topics").is_none());
+}
+
+#[tokio::test]
 async fn a_move_percentage_out_of_range_is_422_naming_it() {
     let api = Api::with_config(1);
     let mut doc = config();

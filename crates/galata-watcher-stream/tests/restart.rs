@@ -222,6 +222,7 @@ async fn a_restart_neither_misses_nor_repeats_an_event() {
     let (first, _) = w.alerts(1, true).await;
     assert_eq!(ids(&first), ["sl-hyperliquid-main-o1"]);
     assert_eq!(first[0]["text"], json!("BTC stop-loss filled on main: sold 0.5 at 61,240"));
+    assert_eq!(first[0]["topic"], json!("risk"), "a stop-loss is routed to the risk topic");
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(saved_last_id(dir.path()), Some(2), "saved once acknowledged");
     w.kill().await;

@@ -52,7 +52,15 @@ fn telegram(accept: impl Fn(usize) -> bool + Send + Sync + 'static) -> (String, 
                     s.lock().unwrap().push((path, serde_json::from_slice(&body).unwrap()));
                     let parsed: Value = s.lock().unwrap().last().unwrap().1.clone();
                     let unparsable = parsed["parse_mode"] == "HTML" && parsed["text"].as_str().unwrap_or("").contains("<broken");
-                    let (status, text) = if unparsable {
+                    // Thread 99 was deleted and thread 98 closed, as Telegram words it.
+                    let gone = match parsed["message_thread_id"].as_u64() {
+                        Some(99) => Some("Bad Request: message thread not found"),
+                        Some(98) => Some("Bad Request: TOPIC_CLOSED"),
+                        _ => None,
+                    };
+                    let (status, text) = if let Some(why) = gone {
+                        ("400 Bad Request", json!({"ok": false, "description": why}).to_string())
+                    } else if unparsable {
                         ("400 Bad Request", json!({"ok": false, "description": "Bad Request: can't parse entities: unsupported start tag \"broken\""}).to_string())
                     } else if accept(n) {
                         ("200 OK", json!({"ok": true, "result": {}}).to_string())
@@ -81,6 +89,15 @@ impl Data {
         std::fs::write(dir.path().join("token"), format!("{TOKEN}\n")).unwrap();
         std::fs::write(dir.path().join("health.json"), json!({"last_error": "venue: the venue answered HTTP 503"}).to_string()).unwrap();
         Data { dir }
+    }
+    fn with_topics(topics: Value) -> Self {
+        let data = Data::new();
+        std::fs::write(
+            data.dir.path().join("config.json"),
+            json!({"telegram_chat": "-100777", "telegram_topics": topics}).to_string(),
+        )
+        .unwrap();
+        data
     }
     fn notify(&self, base: &str, args: &[&str], stdin: &str) -> (i32, String) {
         let d = self.dir.path();
@@ -223,4 +240,72 @@ fn a_missing_token_file_exits_2() {
     let (base, count, _) = telegram(|_| true);
     assert_eq!(data.notify(&base, &["--alert-id", "a"], "x").0, 2);
     assert_eq!(count.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_message_is_posted_in_its_topics_thread() {
+    let (base, _, seen) = telegram(|_| true);
+    let data = Data::with_topics(json!({"risk": 42, "ops": 45}));
+    let (code, _) = data.notify(&base, &["--alert-id", "sl-9", "--topic", "risk"], "BTC stop-loss filled\n");
+    assert_eq!(code, 0);
+    let body = seen.lock().unwrap()[0].1.clone();
+    assert_eq!((body["chat_id"].as_str(), body["message_thread_id"].as_u64()), (Some("-100777"), Some(42)));
+    let d = data.deliveries();
+    assert_eq!((d[0]["topic"].as_str(), d[0]["thread"].as_u64(), d[0].get("fell_back")), (Some("risk"), Some(42), None));
+}
+
+#[test]
+fn a_topic_without_a_thread_or_no_topic_at_all_goes_to_general() {
+    let (base, _, seen) = telegram(|_| true);
+    let data = Data::with_topics(json!({"risk": 42}));
+    assert_eq!(data.notify(&base, &["--alert-id", "m-1", "--topic", "markets"], "BTC 61,240\n").0, 0);
+    assert_eq!(data.notify(&base, &["--alert-id", "m-2"], "BTC 61,240\n").0, 0);
+    let seen = seen.lock().unwrap();
+    assert!(seen.iter().all(|(_, b)| b.get("message_thread_id").is_none()), "{seen:?}");
+    let d = data.deliveries();
+    assert_eq!((d[0]["topic"].as_str(), d[0].get("thread")), (Some("markets"), None), "asked for markets, sent to General");
+    assert_eq!(d[1].get("topic"), None);
+}
+
+#[test]
+fn a_deleted_topic_falls_back_to_general_and_says_so() {
+    let (base, count, seen) = telegram(|_| true);
+    let data = Data::with_topics(json!({"risk": 99}));
+    let (code, _) = data.notify(&base, &["--alert-id", "liq-1", "--topic", "risk"], "BTC liquidated\n");
+    assert_eq!(code, 0);
+    assert_eq!(count.load(Ordering::SeqCst), 2, "once to the topic, once to General, no backoff");
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen[0].1["message_thread_id"], 99);
+    assert!(seen[1].1.get("message_thread_id").is_none());
+    assert_eq!(seen[1].1["text"], "BTC liquidated");
+    let d = data.deliveries();
+    assert_eq!(d.len(), 1);
+    assert_eq!((d[0]["delivered"].as_bool(), d[0]["fell_back"].as_bool(), d[0].get("thread")), (Some(true), Some(true), None));
+}
+
+#[test]
+fn a_closed_topic_with_broken_formatting_reaches_general_as_plain_text() {
+    let (base, _, seen) = telegram(|_| true);
+    let data = Data::with_topics(json!({"ops": 98}));
+    let (code, _) = data.notify(&base, &["--alert-id", "h-1", "--topic", "ops", "--html"], "<b>ledger held</b> <broken>\n");
+    assert_eq!(code, 0);
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 3, "{seen:?}");
+    assert_eq!((seen[0].1["message_thread_id"].as_u64(), seen[0].1["parse_mode"].as_str()), (Some(98), Some("HTML")));
+    assert_eq!((seen[1].1.get("message_thread_id"), seen[1].1["parse_mode"].as_str()), (None, Some("HTML")));
+    assert_eq!((seen[2].1.get("message_thread_id"), seen[2].1.get("parse_mode")), (None, None));
+    assert_eq!(seen[2].1["text"], "ledger held ");
+    assert_eq!(data.deliveries()[0]["fell_back"], true);
+}
+
+#[test]
+fn watcher_broken_is_posted_in_the_ops_topic() {
+    let (base, _, seen) = telegram(|_| true);
+    let data = Data::with_topics(json!({"ops": 45}));
+    let (code, _) = data.notify(&base, &["--liveness", "broken", "--topic", "ops"], "");
+    assert_eq!(code, 0);
+    let body = seen.lock().unwrap()[0].1.clone();
+    assert_eq!(body["message_thread_id"], 45);
+    assert!(body["text"].as_str().unwrap().starts_with("galata-watcher broken"));
+    assert!(data.broken());
 }

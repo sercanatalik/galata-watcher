@@ -1,7 +1,11 @@
 # Alerts and summaries
 
-Every message goes to the one Telegram chat in the
-[configuration](configuration.md). Fills, liquidations and near-liquidation
+Every message goes to the Telegram chat in the
+[configuration](configuration.md), into its topic's thread when the chat is
+a group with [topics](configuration.md#topics-a-quiet-phone): fills,
+liquidations, near liquidation and call levels to `risk`, the market update
+and move alerts to `markets`, the PnL summary and the digest to `book`, and
+health to `ops`. Fills, liquidations and near-liquidation
 come from galata-markets' live account stream and are sent within seconds;
 call levels are judged every minute; the summaries are sent on their
 schedules.

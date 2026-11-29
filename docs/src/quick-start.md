@@ -14,6 +14,10 @@ instead, see [On a NAS](nas.md).
 A leaked bot token can only send messages as this bot. To replace it, send
 `/revoke` to `@BotFather`.
 
+To mute the routine messages on your phone but not the alerts, use a group
+with topics instead of the private chat: see
+[Topics](configuration.md#topics-a-quiet-phone).
+
 ## 2. Install
 
 You need [Apple container](https://github.com/apple/container) 1.7 or later,

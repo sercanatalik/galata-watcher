@@ -58,6 +58,7 @@ async fn a_crossed_level_prints_one_alert_and_exits_0_then_3() {
     let lines: Vec<Value> = out.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
     assert_eq!(lines.len(), 1);
     assert_eq!(lines[0]["kind"], "level");
+    assert_eq!(lines[0]["topic"], "risk");
     assert_eq!(lines[0]["text"], "BTC crossed below 58,000: support");
 
     let (code, out) = poll(&dir, &[]);
@@ -154,8 +155,11 @@ async fn a_due_summary_prints_one_alert_and_exits_0_then_3() {
     assert_eq!(code, 0);
     let line: Value = serde_json::from_str(out.trim()).unwrap();
     assert_eq!(line["kind"], "pnl_summary");
+    assert_eq!(line["topic"], "book");
     assert!(line["id"].as_str().unwrap().starts_with("pnl-"));
-    assert!(line["text"].as_str().unwrap().contains("24h +$1,235\n30D -$4,102\nAll-time +$18,870"));
+    // One grid, a row per account (`redesign-pnl-summary-message`).
+    let text = line["text"].as_str().unwrap();
+    assert!(text.contains("24h 30D All\nmain +$1,235 -$4,102 +$18.9k\n"), "{text}");
     assert_eq!(poll(&dir, &["--pnl"]), (3, String::new()), "once per slot");
 }
 
@@ -214,6 +218,7 @@ async fn a_due_market_update_prints_one_alert_and_exits_0_then_3() {
     assert_eq!(code, 0);
     let line: Value = serde_json::from_str(out.trim()).unwrap();
     assert_eq!(line["kind"], "market_update");
+    assert_eq!(line["topic"], "markets");
     assert!(line["id"].as_str().unwrap().starts_with("markets-"));
     assert!(line["text"].as_str().unwrap().ends_with("\nBTC 64,798.5 +0.29%"), "{line}");
     assert_eq!(poll(&dir, &["--markets"]), (3, String::new()), "once per slot");
@@ -234,6 +239,7 @@ async fn moves_pin_first_then_a_move_prints_one_alert_and_exits_0_then_3() {
     assert_eq!(code, 0);
     let line: Value = serde_json::from_str(out.trim()).unwrap();
     assert_eq!(line["kind"], "price_move");
+    assert_eq!(line["topic"], "markets");
     assert_eq!(line["text"], "BTC up 3.0% to 61,800 (pinned 60,000)");
     assert_eq!(poll(&dir, &["--moves"]), (3, String::new()), "measured from the new pin");
     assert!(!dir.path().join("health.json").exists(), "the check's health is its own");
@@ -289,6 +295,7 @@ fn a_new_health_finding_prints_one_alert_and_exits_0_then_3() {
     assert_eq!(code, 0, "{out}");
     let alert: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
     assert_eq!(alert["kind"], "health_finding");
+    assert_eq!(alert["topic"], "ops");
     assert_eq!(alert["market"], "ledger:derive-xyz");
     assert_eq!(poll_services(&dir), (3, String::new()), "said once");
 }

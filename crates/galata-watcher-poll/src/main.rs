@@ -88,7 +88,7 @@ fn now_ms() -> u64 {
 fn print(alerts: &[Alert]) -> std::io::Result<()> {
     let mut out = std::io::stdout().lock();
     for a in alerts {
-        serde_json::to_writer(&mut out, a)?;
+        serde_json::to_writer(&mut out, &a.line())?;
         out.write_all(b"\n")?;
     }
     out.flush()

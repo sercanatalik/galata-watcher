@@ -50,6 +50,56 @@ impl Kind {
         let v = serde_json::to_value(self).expect("a unit enum serialises");
         format!("account.{}", v.as_str().expect("as a string"))
     }
+
+    /// The Telegram topic a message of this kind is sent into. Fixed here,
+    /// not configured, so a liquidation can never be routed somewhere muted;
+    /// a new kind does not compile until it is given one.
+    pub fn topic(self) -> Topic {
+        match self {
+            Kind::TakeProfit
+            | Kind::StopLoss
+            | Kind::TriggerUnclassified
+            | Kind::FillUnclassified
+            | Kind::Liquidation
+            | Kind::NearLiquidation
+            | Kind::Level => Topic::Risk,
+            Kind::MarketUpdate | Kind::PriceMove => Topic::Markets,
+            Kind::Digest | Kind::PnlSummary => Topic::Book,
+            Kind::HealthFinding | Kind::HealthRecovered | Kind::HealthUnreadable | Kind::HealthReadable => Topic::Ops,
+        }
+    }
+}
+
+/// Where in the Telegram chat a message goes: one of the forum topics the
+/// configuration's `telegram_topics` names by thread id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Topic {
+    /// Fills, liquidations, near liquidation, call levels: wake the trader.
+    Risk,
+    /// The market update and move alerts.
+    Markets,
+    /// The PnL summary and the daily digest.
+    Book,
+    /// The deployment's health and the watcher's own.
+    Ops,
+}
+
+impl Topic {
+    pub const ALL: [Topic; 4] = [Topic::Risk, Topic::Markets, Topic::Book, Topic::Ops];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Topic::Risk => "risk",
+            Topic::Markets => "markets",
+            Topic::Book => "book",
+            Topic::Ops => "ops",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Topic::ALL.into_iter().find(|t| t.name() == name)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,6 +154,15 @@ pub struct Alert {
 }
 
 impl Alert {
+    /// The alert as the binaries print it for the lane: its fields and its
+    /// `topic`, which the lane hands to galata-notify. The topic is not
+    /// stored, since it follows from the kind.
+    pub fn line(&self) -> serde_json::Value {
+        let mut v = serde_json::to_value(self).expect("an alert serialises");
+        v["topic"] = serde_json::Value::from(self.kind.topic().name());
+        v
+    }
+
     /// Sets `text` and `html` from one message.
     pub fn with_message(mut self, m: &Message) -> Self {
         self.text = m.plain();
@@ -322,6 +381,56 @@ pub fn level_text(market: &str, word: &str, price: Decimal, note: Option<&str>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_kind_has_the_topic_the_spec_gives_it() {
+        let cases = [
+            ("take_profit", "risk"),
+            ("stop_loss", "risk"),
+            ("trigger_unclassified", "risk"),
+            ("fill_unclassified", "risk"),
+            ("liquidation", "risk"),
+            ("near_liquidation", "risk"),
+            ("level", "risk"),
+            ("market_update", "markets"),
+            ("price_move", "markets"),
+            ("pnl_summary", "book"),
+            ("digest", "book"),
+            ("health_finding", "ops"),
+            ("health_recovered", "ops"),
+            ("health_unreadable", "ops"),
+            ("health_readable", "ops"),
+        ];
+        for (kind, topic) in cases {
+            let k: Kind = serde_json::from_value(serde_json::json!(kind)).unwrap();
+            assert_eq!(k.topic().name(), topic, "{kind}");
+            assert_eq!(serde_json::to_value(k.topic()).unwrap(), topic);
+        }
+        assert_eq!(Topic::from_name("ops"), Some(Topic::Ops));
+        assert_eq!(Topic::from_name("general"), None);
+    }
+
+    #[test]
+    fn a_printed_alert_carries_its_topic_and_reads_back() {
+        let a = Alert {
+            id: "liq-BTC-1".into(),
+            kind: Kind::Liquidation,
+            market: "BTC".into(),
+            side: None,
+            size: None,
+            price: None,
+            event_ms: 1,
+            detected_ms: 1,
+            late: false,
+            text: "BTC liquidated".into(),
+            html: None,
+            account: None,
+        };
+        let line = a.line();
+        assert_eq!(line["topic"], "risk");
+        let back: Alert = serde_json::from_value(line).unwrap();
+        assert_eq!(back, a);
+    }
 
     fn d(s: &str) -> Decimal {
         s.parse().unwrap()

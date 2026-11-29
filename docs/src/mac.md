@@ -58,6 +58,9 @@ curl -X PUT http://127.0.0.1:8790/config \
   -d '{"telegram_chat": "<chat id>", "markets_url": "http://<galata-markets address>:8780"}'
 ```
 
+To route messages into a group's topics, add `telegram_topics` (see
+[Topics](configuration.md#topics-a-quiet-phone)).
+
 If a configuration was already written, `If-Match` must carry its version:
 `GET /config` returns it in `ETag`. Within a minute, `GET /health` should
 report a `last_ok_ms`. If the digest time has already passed that day, the

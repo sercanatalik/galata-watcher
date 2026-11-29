@@ -11,6 +11,7 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::alert::Topic;
 use crate::client::AccountRef;
 
 /// The allowed range for the near-liquidation distance, in percent.
@@ -100,6 +101,11 @@ pub struct Config {
     #[serde(default)]
     pub network: Network,
     pub telegram_chat: String,
+    /// The forum topics of `telegram_chat`, by thread id: where each
+    /// topic's messages are posted. A topic not named here, or every topic
+    /// when this is empty, goes to the chat's General topic.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub telegram_topics: BTreeMap<Topic, u64>,
     #[serde(with = "rust_decimal::serde::str")]
     pub near_liquidation_pct: Decimal,
     #[serde(default)]
@@ -179,6 +185,7 @@ const TOP_KEYS: &[&str] = &[
     "accounts",
     "network",
     "telegram_chat",
+    "telegram_topics",
     "near_liquidation_pct",
     "digest",
     "stop_alerts",
@@ -272,6 +279,26 @@ pub fn check(doc: &Value) -> Result<Checked, Vec<String>> {
             String::new()
         }
     };
+
+    let mut telegram_topics = BTreeMap::new();
+    match obj.get("telegram_topics") {
+        None | Some(Value::Null) => {}
+        Some(Value::Object(m)) => {
+            for (name, id) in m {
+                let Some(topic) = Topic::from_name(name) else {
+                    problems.push(format!("`telegram_topics.{name}`: not a topic: use risk, markets, book or ops"));
+                    continue;
+                };
+                match id.as_u64() {
+                    Some(id) if id > 0 => {
+                        telegram_topics.insert(topic, id);
+                    }
+                    _ => problems.push(format!("`telegram_topics.{name}`: must be the topic's thread id, a whole number above 0")),
+                }
+            }
+        }
+        Some(_) => problems.push("`telegram_topics`: must be an object of topic name to thread id".into()),
+    }
 
     let near_liquidation_pct = match obj.get("near_liquidation_pct") {
         None | Some(Value::Null) => NEAR_LIQ_DEFAULT,
@@ -401,6 +428,7 @@ pub fn check(doc: &Value) -> Result<Checked, Vec<String>> {
                 accounts,
                 network,
                 telegram_chat,
+                telegram_topics,
                 near_liquidation_pct,
                 digest,
                 stop_alerts,
@@ -636,6 +664,35 @@ mod tests {
         let named = [AccountRef::new("hyperliquid", "main"), AccountRef::new("derive-xyz", "owner_s9")];
         assert_eq!(unserved(&named, &listed), ["`accounts[1]`: galata-markets serves the watcher no account derive-xyz owner_s9"]);
         assert!(unserved(&named[..1], &listed).is_empty());
+    }
+
+    #[test]
+    fn telegram_topics_are_thread_ids_by_topic_name_or_absent() {
+        let c = check(&valid()).unwrap().config;
+        assert!(c.telegram_topics.is_empty(), "absent: everything to General");
+        assert!(!serde_json::to_value(&c).unwrap().as_object().unwrap().contains_key("telegram_topics"), "saved as absent");
+
+        let mut doc = valid();
+        doc["telegram_topics"] = json!({"risk": 42, "markets": 43, "book": 44, "ops": 1});
+        let c = check(&doc).unwrap().config;
+        assert_eq!(c.telegram_topics[&Topic::Risk], 42);
+        assert_eq!(c.telegram_topics[&Topic::Ops], 1, "1 is General, and accepted");
+        assert_eq!(serde_json::to_value(&c).unwrap()["telegram_topics"], json!({"risk": 42, "markets": 43, "book": 44, "ops": 1}));
+        doc["telegram_topics"] = Value::Null;
+        assert!(check(&doc).unwrap().config.telegram_topics.is_empty());
+
+        for (bad, named) in [
+            (json!({"general": 1}), "`telegram_topics.general`"),
+            (json!({"risk": 0}), "`telegram_topics.risk`"),
+            (json!({"risk": -3}), "`telegram_topics.risk`"),
+            (json!({"risk": 4.5}), "`telegram_topics.risk`"),
+            (json!({"risk": "42"}), "`telegram_topics.risk`"),
+            (json!([42]), "`telegram_topics`"),
+        ] {
+            doc["telegram_topics"] = bad;
+            let problems = check(&doc).unwrap_err();
+            assert!(problems.iter().any(|p| p.contains(named)), "{problems:?}");
+        }
     }
 
     #[test]

@@ -72,5 +72,7 @@ def three_failures_in_a_row_ask_for_broken_and_a_success_for_ok(tmp_path):
         server.wait(timeout=20)
 
     assert outcomes == ["Failed"] * 4 + ["Completed"] * 2
-    asked = [line.split()[-1] for line in (bin / "notify.log").read_text().splitlines()]
+    lines = [line.split() for line in (bin / "notify.log").read_text().splitlines()]
+    asked = [w[w.index("--liveness") + 1] for w in lines]
+    assert all(w[-2:] == ["--topic", "ops"] for w in lines), lines
     assert asked == ["broken", "broken", "ok", "ok"], "broken from the third failure on; ok after each success"

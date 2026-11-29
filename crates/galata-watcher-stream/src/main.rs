@@ -154,7 +154,7 @@ impl Run {
             files::append_line(&self.paths.alerts(), a)?;
         }
         for a in alerts {
-            self.print(&json!({ "alert": a }))?;
+            self.print(&json!({ "alert": a.line() }))?;
         }
         self.next_mark += 1;
         self.marks.push_back((self.next_mark, self.state.clone()));
