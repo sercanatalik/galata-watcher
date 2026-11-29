@@ -37,7 +37,8 @@ pub struct Held {
     pub history: BTreeMap<String, Vec<Value>>,
     /// ticker → `{price, high?, low?}`, as `/v1/prices` gives each.
     pub prices: BTreeMap<String, Value>,
-    /// ticker → bars, each with `start_micros` and `close`.
+    /// ticker → bars, each with `start_micros`, `close` and, but for a
+    /// minute bar, `period`.
     pub candles: BTreeMap<String, Vec<Value>>,
     pub down: bool,
     pub asked: Vec<String>,
@@ -174,7 +175,15 @@ pub async fn serve(held: Shared) -> String {
                     let bars: Vec<Value> = h
                         .candles
                         .get(&ticker)
-                        .map(|bars| bars.iter().filter(|b| inside(b, "start_micros", &query)).cloned().collect())
+                        .map(|bars| {
+                            // A bar without a `period` is a minute bar.
+                            let period = q(&query, "period").unwrap_or_default();
+                            bars.iter()
+                                .filter(|b| b.get("period").and_then(Value::as_str).unwrap_or("1m") == period)
+                                .filter(|b| inside(b, "start_micros", &query))
+                                .cloned()
+                                .collect()
+                        })
                         .unwrap_or_default();
                     axum::Json(json!({"venue": q(&query, "venue"), "ticker": ticker, "period": q(&query, "period"), "bound": null, "unsourced": [], "bars": bars}))
                 }

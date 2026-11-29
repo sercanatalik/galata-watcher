@@ -6,7 +6,7 @@
 //! | Read | Asks galata-markets |
 //! |---|---|
 //! | [`prices`] | `/v1/prices?venue&tickers[&since]` |
-//! | [`close_at`] | `/v1/candles?…&period=1m&format=json` over the hour before |
+//! | [`close_at`] | `/v1/candles?…&period=1m&format=json` over the hour before, else `period=1h` |
 //! | [`positions`], [`open_orders`] | each account's `now` |
 //! | [`fills`], [`funding`], [`pnl_points`] | each account's history of the kind |
 //!
@@ -85,14 +85,26 @@ struct CandlesAnswer {
     bars: Vec<Row>,
 }
 
-/// A market's price at `at_ms`: the close of the last minute bar that opened
-/// in the hour before it, from the tape. `None` where the tape holds none.
+/// A market's price at `at_ms`, from the tape: the close of the last minute
+/// bar that opened in the hour before it, or, where the tape holds no minute
+/// bars then (a market followed since, whose history galata-markets has
+/// backfilled at an hour only), the close of the last hour bar that ended
+/// in the two hours before it. `None` where the tape holds neither.
 pub async fn close_at(client: &Client, market: &str, at_ms: u64) -> Result<Option<Decimal>, ClientError> {
+    if let Some(close) = last_close(client, market, "1m", HOUR_MS, at_ms, at_ms).await? {
+        return Ok(Some(close));
+    }
+    last_close(client, market, "1h", 2 * HOUR_MS, at_ms, at_ms.saturating_sub(HOUR_MS)).await
+}
+
+/// The close of the last `period` bar opened in the `span` before `at_ms`
+/// and no later than `latest_start_ms`.
+async fn last_close(client: &Client, market: &str, period: &str, span: u64, at_ms: u64, latest_start_ms: u64) -> Result<Option<Decimal>, ClientError> {
     let query = [
         ("venue", MARKETS_VENUE.to_string()),
         ("ticker", ticker_of(market).to_string()),
-        ("period", "1m".to_string()),
-        ("from", (at_ms.saturating_sub(HOUR_MS) * 1_000).to_string()),
+        ("period", period.to_string()),
+        ("from", (at_ms.saturating_sub(span) * 1_000).to_string()),
         ("to", ((at_ms + 1) * 1_000).to_string()),
         ("format", "json".to_string()),
     ];
@@ -106,7 +118,7 @@ pub async fn close_at(client: &Client, market: &str, at_ms: u64) -> Result<Optio
         .bars
         .iter()
         .filter_map(|b| Some((bar_start_ms(b)?, client::dec(b, "close")?)))
-        .filter(|(t, _)| *t <= at_ms)
+        .filter(|(t, _)| *t <= latest_start_ms)
         .max_by_key(|(t, _)| *t)
         .map(|(_, close)| close))
 }

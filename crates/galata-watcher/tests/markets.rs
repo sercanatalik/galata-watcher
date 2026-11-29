@@ -102,3 +102,25 @@ async fn a_galata_markets_failure_saves_nothing() {
     assert!(markets::run(&r.markets, &r.paths, NOW).await.is_err());
     assert!(files::read_json::<Sent>(&r.paths.markets()).unwrap().is_none());
 }
+
+#[tokio::test]
+async fn a_market_with_only_hour_bars_a_day_ago_reads_the_last_hour_closed_by_then() {
+    let r = setup(json!({"watchlist": ["xyz:AMD"]})).await;
+    {
+        let mut h = r.held.lock().unwrap();
+        h.prices.insert("AMD".into(), json!({"price": seen("424.24", NOW - 2_000)}));
+        // Followed since: no minute bars a day ago, only the hours galata-
+        // markets backfilled. The hour still open then is not yet a price.
+        let hour = |start: u64, close: &str| json!({"start_micros": start * 1_000, "close": close, "period": "1h"});
+        let then = NOW - DAY;
+        let open_hour = then - then % 3_600_000;
+        h.candles.insert(
+            "AMD".into(),
+            vec![hour(open_hour - 7_200_000, "400"), hour(open_hour - 3_600_000, "420.00"), hour(open_hour, "999")],
+        );
+    }
+    let outcome = markets::run(&r.markets, &r.paths, NOW).await.unwrap().expect("the 14:15 slot is due");
+    assert_eq!(outcome.alert.text, "Markets, 14:15\nxyz:AMD 424.24 +1.01%");
+    let h = r.held.lock().unwrap();
+    assert_eq!(h.asked_of("/v1/candles"), 2, "the minute bars, then the hours");
+}
