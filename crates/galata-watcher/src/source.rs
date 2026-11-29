@@ -15,7 +15,7 @@
 //! by its ticker alone, `NVDA`, which is unique within the venue. Derive's
 //! market prices wait for Derive capture.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rust_decimal::Decimal;
 use serde::Deserialize;
@@ -31,6 +31,9 @@ pub const DERIVE: &str = "derive-xyz";
 
 const HOUR_MS: u64 = 60 * 60 * 1000;
 
+/// A mark older than this is not used (`hyperliquid-marks-from-market-prices`).
+pub const MARK_FRESH_MS: u64 = 5 * 60 * 1000;
+
 /// A market as galata-markets names it: `xyz:NVDA` is `NVDA`.
 pub fn ticker_of(market: &str) -> &str {
     market.split_once(':').map_or(market, |(_, t)| t)
@@ -44,11 +47,15 @@ pub struct Seen {
     pub at_micros: i64,
 }
 
-/// One market's prices: its price now (the mid, else the mark), and with a
-/// `since`, its high and low since then.
+/// One market's prices: its price now (the mid, else the mark), the venue's
+/// mark on its own, and with a `since`, its high and low since then.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Price {
     pub price: Option<Seen>,
+    /// The venue's mark: what liquidation is judged against, and what a
+    /// position is valued at. Hyperliquid's account answer carries none.
+    #[serde(default)]
+    pub mark: Option<Seen>,
     #[serde(default)]
     pub high: Option<Seen>,
     #[serde(default)]
@@ -118,6 +125,38 @@ pub async fn prices(client: &Client, markets: &[String], since_ms: Option<u64>) 
         .iter()
         .filter_map(|m| answer.prices.get(ticker_of(m)).map(|p| (m.clone(), p.clone())))
         .collect())
+}
+
+/// Fill the mark of each Hyperliquid position that has none from its
+/// market's mark in `/v1/prices`, in one request. galata-datawatch records
+/// Hyperliquid positions without a mark, since the venue's account answer
+/// carries none. A mark older than [`MARK_FRESH_MS`] is not used, and a row
+/// that has a mark (Derive's) is left alone. Asks nothing when no position
+/// needs one.
+pub async fn with_marks(client: &Client, mut positions: Vec<Position>, now_ms: u64) -> Result<Vec<Position>, ClientError> {
+    let needs = |p: &Position| p.mark.is_none() && p.account.venue == MARKETS_VENUE;
+    let markets: Vec<String> = positions
+        .iter()
+        .filter(|p| needs(p))
+        .map(|p| p.market.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if markets.is_empty() {
+        return Ok(positions);
+    }
+    let prices = prices(client, &markets, None).await?;
+    for p in positions.iter_mut().filter(|p| needs(p)) {
+        p.mark = prices.get(&p.market).and_then(|price| fresh_mark(price, now_ms));
+    }
+    Ok(positions)
+}
+
+/// A price's mark, if it is no older than [`MARK_FRESH_MS`] at `now_ms`.
+pub fn fresh_mark(price: &Price, now_ms: u64) -> Option<Decimal> {
+    let mark = price.mark.as_ref()?;
+    let at_ms = (mark.at_micros.max(0) / 1_000) as u64;
+    (now_ms.saturating_sub(at_ms) <= MARK_FRESH_MS).then_some(mark.value)
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -378,6 +417,29 @@ pub async fn pnl_points(client: &Client, account: &AccountRef, from_ms: u64, to_
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_price_reads_its_mark_apart_from_its_mid_and_a_stale_one_is_not_used() {
+        let answer: PricesAnswer = serde_json::from_value(json!({"prices": {
+            "CL": {
+                "book": {"ask": "82.923", "bid": "82.918", "at_micros": 1},
+                "index": null,
+                "mark": {"value": "82.924", "at_micros": 600_000_000},
+                "mid": {"value": "82.9205", "at_micros": 600_000_000},
+                "price": {"value": "82.9205", "at_micros": 600_000_000},
+                "open_interest": "1"
+            },
+            "OLD": {"price": {"value": "1", "at_micros": 1}}
+        }}))
+        .unwrap();
+        let cl = &answer.prices["CL"];
+        assert_eq!(cl.mark.as_ref().unwrap().value, "82.924".parse::<Decimal>().unwrap());
+        assert_eq!(cl.price.as_ref().unwrap().value, "82.9205".parse::<Decimal>().unwrap());
+        assert_eq!(answer.prices["OLD"].mark, None, "an answer without a mark parses");
+        // The mark is from 600 s; five minutes on it is fresh, a moment later not.
+        assert_eq!(fresh_mark(cl, 600_000 + MARK_FRESH_MS), Some("82.924".parse().unwrap()));
+        assert_eq!(fresh_mark(cl, 600_000 + MARK_FRESH_MS + 1), None);
+    }
 
     #[test]
     fn a_builder_dex_market_is_named_by_its_ticker() {

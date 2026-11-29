@@ -5,10 +5,11 @@ Every message goes to the Telegram chat in the
 a group with [topics](configuration.md#topics-a-quiet-phone): fills,
 liquidations, near liquidation and call levels to `risk`, the market update
 and move alerts to `markets`, the PnL summary and the digest to `book`, and
-health to `ops`. Fills, liquidations and near-liquidation
-come from galata-markets' live account stream and are sent within seconds;
-call levels are judged every minute; the summaries are sent on their
-schedules.
+health to `ops`. Fills, liquidations and a Derive subaccount's
+near liquidation come from galata-markets' live account stream and are sent
+within seconds; call levels, and a Hyperliquid position's near liquidation
+(against its market's mark), are judged every minute; the summaries are sent
+on their schedules.
 
 Messages are sent formatted: an icon for the kind of message, the event in
 bold, figures in monospace and lists in aligned columns. The examples below

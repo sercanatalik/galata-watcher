@@ -1,12 +1,16 @@
 //! Near-liquidation alerts, rate-limited: a position or subaccount alerted
 //! once is quiet for [`QUIET_MS`], unless its distance falls below half the
-//! configured one; one's alert never quiets another's. What is near is the
-//! stream's to judge (`stream`).
+//! configured one; one's alert never quiets another's. A Hyperliquid
+//! position is judged by the minute check (`check`), against its market's
+//! mark; a Derive subaccount by the stream (`stream`), from its margin.
 
 use std::collections::BTreeMap;
 
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
+
+use crate::alert::{self, Alert, Kind, Side};
+use crate::client::AccountRef;
 
 pub const QUIET_MS: u64 = 30 * 60 * 1000;
 
@@ -42,6 +46,47 @@ pub fn due(sent: &mut BTreeMap<String, NearSent>, key: &str, pct: Decimal, thres
         },
     );
     true
+}
+
+/// Judge one position against `threshold_pct`: the alert, when its mark is
+/// that near its liquidation price and [`due`] says so. The one place a
+/// position's near-liquidation alert is made, so its words cannot drift.
+#[allow(clippy::too_many_arguments)]
+pub fn position_alert(
+    sent: &mut BTreeMap<String, NearSent>,
+    account: &AccountRef,
+    market: &str,
+    size: Decimal,
+    mark: Decimal,
+    liquidation: Decimal,
+    threshold_pct: Decimal,
+    now_ms: u64,
+) -> Option<Alert> {
+    if size.is_zero() || mark <= Decimal::ZERO {
+        return None;
+    }
+    let pct = ((mark - liquidation).abs() / mark) * Decimal::ONE_HUNDRED;
+    let key = format!("{}/{market}", account.path());
+    if !due(sent, &key, pct, threshold_pct, now_ms) {
+        return None;
+    }
+    Some(
+        Alert {
+            id: format!("near-{}-{}-{market}-{now_ms}", account.venue, account.alias),
+            kind: Kind::NearLiquidation,
+            market: market.to_string(),
+            side: Some(if size.is_sign_positive() { Side::Buy } else { Side::Sell }),
+            size: None,
+            price: Some(mark.round_dp(6).normalize()),
+            event_ms: now_ms,
+            detected_ms: now_ms,
+            late: false,
+            text: String::new(),
+            html: None,
+            account: Some(account.path()),
+        }
+        .with_message(&alert::near_position_message(&account.alias, market, mark, liquidation, pct)),
+    )
 }
 
 #[cfg(test)]

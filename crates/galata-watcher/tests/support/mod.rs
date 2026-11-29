@@ -35,7 +35,7 @@ pub struct Held {
     pub now: BTreeMap<String, BTreeMap<String, Vec<Value>>>,
     /// `venue/alias/kind` → rows, each with `at_micros`.
     pub history: BTreeMap<String, Vec<Value>>,
-    /// ticker → `{price, high?, low?}`, as `/v1/prices` gives each.
+    /// ticker → `{price, mark?, high?, low?}`, as `/v1/prices` gives each.
     pub prices: BTreeMap<String, Value>,
     /// ticker → bars, each with `start_micros`, `close` and, but for a
     /// minute bar, `period`.
@@ -172,7 +172,8 @@ pub async fn serve(held: Shared) -> String {
                     for t in tickers.split(',').filter(|t| !t.is_empty()) {
                         match h.prices.get(t) {
                             Some(p) => {
-                                let mut one = json!({"price": p["price"], "mid": p["price"], "mark": null});
+                                let mark = p.get("mark").cloned().unwrap_or(Value::Null);
+                                let mut one = json!({"price": p["price"], "mid": p["price"], "mark": mark});
                                 if since.is_some() {
                                     one["high"] = p.get("high").cloned().unwrap_or(Value::Null);
                                     one["low"] = p.get("low").cloned().unwrap_or(Value::Null);

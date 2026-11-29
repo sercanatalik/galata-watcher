@@ -97,7 +97,7 @@ mod tests {
     /// BTC's high and low since the window began, seen at `t`.
     fn range(t: u64, h: &str, l: &str) -> Price {
         let seen = |v: &str| Some(Seen { value: v.parse().unwrap(), at_micros: (t * 1_000) as i64 });
-        Price { price: seen(l), high: seen(h), low: seen(l) }
+        Price { price: seen(l), mark: None, high: seen(h), low: seen(l) }
     }
 
     fn level(direction: Direction, price: u32, generation: u64) -> Level {

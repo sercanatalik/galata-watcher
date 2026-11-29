@@ -43,7 +43,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         windows.push((a.clone(), pnl::windows(&client, a, now).await?));
         fills.extend(source::fills(&client, a, now - 30 * DAY_MS, now + 1).await?);
     }
-    let positions = source::positions(&client, &accounts).await?;
+    let positions = source::with_marks(&client, source::positions(&client, &accounts).await?, now).await?;
     let day = day_pnl(&client, &positions, now).await?;
     let trades: Vec<_> = pnl::last_trades(&fills, LAST_TRADES)
         .into_iter()

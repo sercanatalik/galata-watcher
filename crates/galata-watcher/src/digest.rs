@@ -196,7 +196,8 @@ pub async fn run(galata: &check::Markets, paths: &Paths, now_ms: u64) -> Result<
     let state = State::load(&paths.state())?;
     let client = &galata.client()?;
     let accounts = stream::watched(&config, client).await?;
-    let positions = source::positions(client, &accounts).await?;
+    // Hyperliquid rows carry no mark: take it from market prices.
+    let positions = source::with_marks(client, source::positions(client, &accounts).await?, now_ms).await?;
     let orders = source::open_orders(client, &accounts).await?;
     let pnl = day_pnl(client, &positions, now_ms).await?;
     let armed = config.levels.iter().filter(|l| state.is_armed(l)).count();

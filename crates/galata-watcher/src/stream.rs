@@ -16,10 +16,12 @@
 //! - **A liquidation** (D3, D9) is a fill marked `liquidated`, alerted per
 //!   account and market, or a Derive subaccount's margin stated
 //!   `under_liquidation`, alerted once until it is no longer stated so.
-//! - **Near liquidation** (D3) is a Hyperliquid position's mark within the
-//!   configured distance of its liquidation price, or a Derive subaccount's
-//!   net maintenance margin within that share of its value, each rate-limited
-//!   as [`nearliq::due`] says.
+//! - **Near liquidation** (D3) of a Derive subaccount is its net maintenance
+//!   margin within the configured share of its value, rate-limited as
+//!   [`nearliq::due`] says. A Hyperliquid position's is the minute check's
+//!   (`check`, `hyperliquid-marks-from-market-prices`): its row carries no
+//!   mark, and a position event comes only when the position changes, not
+//!   when the price moves.
 //!
 //! The state is kept in `stream.json` with the last event it handled, so a
 //! restart resumes after that event, and anything held is held across it.
@@ -52,10 +54,10 @@ pub const ORDER_MEMORY_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 /// restart does not alert it twice.
 pub const FILL_MEMORY_MS: u64 = 2 * 24 * 60 * 60 * 1000;
 
-/// The kinds the stream follows. Hyperliquid's positions and Derive's
-/// subaccount margin are the state near-liquidation is read from; neither
-/// venue publishes the other's.
-pub const KINDS: [&str; 4] = ["fills", "order_updates", "positions", "margin_state"];
+/// The kinds the stream follows. Derive's subaccount margin is the state its
+/// near-liquidation is read from; Hyperliquid's positions are not followed,
+/// since the minute check judges them against their markets' marks.
+pub const KINDS: [&str; 3] = ["fills", "order_updates", "margin_state"];
 
 /// The alert kind for a fill of a Hyperliquid trigger order of this type:
 /// a type starting `Take Profit` is a take-profit, any other containing
@@ -229,8 +231,9 @@ pub struct StreamState {
     /// `venue/alias`.
     #[serde(default)]
     pub under_liquidation: BTreeSet<String>,
-    /// The last near-liquidation alert per position (`venue/alias/market`)
-    /// or subaccount (`venue/alias`).
+    /// The last near-liquidation alert per Derive subaccount (`venue/alias`).
+    /// An entry by `venue/alias/market` is from before Hyperliquid positions
+    /// moved to the minute check, and is inert.
     #[serde(default)]
     pub near: BTreeMap<String, NearSent>,
 }
@@ -290,7 +293,6 @@ impl StreamState {
                     }
                 }
             }
-            "positions" => out.extend(self.near_positions(account, rows, config, now_ms)),
             "margin_state" => out.extend(self.subaccounts(account, rows, config, now_ms)),
             _ => {}
         }
@@ -387,42 +389,6 @@ impl StreamState {
             return Vec::new();
         }
         vec![fill_alert(kind, &order_id, &held, now_ms)]
-    }
-
-    fn near_positions(&mut self, account: &AccountRef, rows: &[Row], config: &Config, now_ms: u64) -> Vec<Alert> {
-        let mut out = Vec::new();
-        for row in rows {
-            let (Some(size), Some(mark), Some(liquidation)) = (client::dec(row, "size"), client::dec(row, "mark"), client::dec(row, "liquidation_price")) else {
-                continue;
-            };
-            if size.is_zero() || mark <= Decimal::ZERO {
-                continue;
-            }
-            let pct = ((mark - liquidation).abs() / mark) * Decimal::ONE_HUNDRED;
-            let market = client::market(row);
-            let key = format!("{}/{market}", account.path());
-            if !nearliq::due(&mut self.near, &key, pct, config.near_liquidation_pct, now_ms) {
-                continue;
-            }
-            out.push(
-                Alert {
-                    id: format!("near-{}-{}-{market}-{now_ms}", account.venue, account.alias),
-                    kind: Kind::NearLiquidation,
-                    market: market.clone(),
-                    side: Some(if size.is_sign_positive() { Side::Buy } else { Side::Sell }),
-                    size: None,
-                    price: Some(mark.round_dp(6).normalize()),
-                    event_ms: now_ms,
-                    detected_ms: now_ms,
-                    late: false,
-                    text: String::new(),
-                    html: None,
-                    account: Some(account.path()),
-                }
-                .with_message(&alert::near_position_message(&account.alias, &market, mark, liquidation, pct)),
-            );
-        }
-        out
     }
 
     fn subaccounts(&mut self, account: &AccountRef, rows: &[Row], config: &Config, now_ms: u64) -> Vec<Alert> {

@@ -363,7 +363,8 @@ pub async fn run(galata: &check::Markets, paths: &Paths, now_ms: u64) -> Result<
         all_windows.push((a.clone(), windows(client, a, now_ms).await?));
         fills.extend(source::fills(client, a, now_ms.saturating_sub(TRADES_MS), now_ms + 1).await?);
     }
-    let positions = source::positions(client, &accounts).await?;
+    // Hyperliquid rows carry no mark: take it from market prices.
+    let positions = source::with_marks(client, source::positions(client, &accounts).await?, now_ms).await?;
     let pnl = day_pnl(client, &positions, now_ms).await?;
     let trades: Vec<(String, Trade)> = last_trades(&fills, LAST_TRADES)
         .into_iter()

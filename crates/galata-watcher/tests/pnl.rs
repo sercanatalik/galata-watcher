@@ -67,20 +67,21 @@ fn held() -> Shared {
         // The recorded trigger fills, for the last trades.
         let fills: Vec<Value> = recorded("stream/hyperliquid_triggers.jsonl").into_iter().filter(|(k, _)| k == "fills").map(|(_, r)| r).collect();
         h.add_history("hyperliquid", "main", "fills", fills);
-        // The recorded positions, as galata-markets' rows state them.
+        // The recorded positions, as galata-markets' rows state them: with
+        // no mark, which Hyperliquid's account answer does not carry. Each
+        // market's mark is served with its prices instead, a second old.
         let state: Value = serde_json::from_str(&fixture("clearinghouseState.json")).unwrap();
-        let rows: Vec<Value> = state["assetPositions"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|p| {
-                let p = &p["position"];
-                let size: Decimal = p["szi"].as_str().unwrap().parse().unwrap();
-                let value: Decimal = p["positionValue"].as_str().unwrap().parse().unwrap();
-                support::row("hyperliquid", "main", NOW, json!({"ticker": p["coin"], "size": p["szi"], "mark": (value / size.abs()).to_string(),
-                    "position_value": p["positionValue"], "liquidation_price": p["liquidationPx"]}))
-            })
-            .collect();
+        let mut rows = Vec::new();
+        for p in state["assetPositions"].as_array().unwrap() {
+            let p = &p["position"];
+            let size: Decimal = p["szi"].as_str().unwrap().parse().unwrap();
+            let value: Decimal = p["positionValue"].as_str().unwrap().parse().unwrap();
+            let mark = (value / size.abs()).to_string();
+            let coin = p["coin"].as_str().unwrap().to_string();
+            h.prices.insert(coin.clone(), json!({"price": support::seen(&mark, NOW - 1_000), "mark": support::seen(&mark, NOW - 1_000)}));
+            rows.push(support::row("hyperliquid", "main", NOW, json!({"ticker": coin, "size": p["szi"], "mark": null,
+                "position_value": p["positionValue"], "liquidation_price": p["liquidationPx"]})));
+        }
         h.set_now("hyperliquid", "main", "positions", rows);
         h.set_now("derive-xyz", "owner_s3", "position_state", vec![]);
         // BTC's tape a day ago; no other market's.
@@ -170,6 +171,31 @@ async fn every_watched_account_has_its_windows_and_an_idle_derive_is_left_out() 
     assert!(!a.text.contains("owner_s3") && !a.text.contains("Value change"), "{}", a.text);
     assert!(lines[5].starts_with(" BTC S -$"), "{}", a.text);
     assert_rows_fit(a.html.as_deref().expect("sent as HTML"));
+}
+
+#[tokio::test]
+async fn a_hyperliquid_position_opened_today_is_valued_at_its_markets_mark_and_an_old_derive_one_reads_n_a() {
+    let (held, _d, paths, m) = setup(json!({})).await;
+    {
+        let mut h = held.lock().unwrap();
+        // Bought 120 CL at 83.05 four hours ago; its row has no mark, and CL's
+        // mark is 82.92: 120 × (82.92 − 83.05) = −15.60.
+        let four_hours_ago = NOW - 4 * 60 * 60 * 1000;
+        h.add_history("hyperliquid", "main", "fills", vec![support::row("hyperliquid", "main", four_hours_ago, json!({
+            "dex": "xyz", "ticker": "CL", "side": "bid", "size": "120", "price": "83.05", "fee": "0",
+            "order_id": "cl-1", "trade_id": "cl-1-1"}))]);
+        h.now.get_mut("hyperliquid/main").unwrap().get_mut("positions").unwrap().push(support::row("hyperliquid", "main", NOW, json!({
+            "dex": "xyz", "ticker": "CL", "size": "120", "mark": null, "liquidation_price": null})));
+        h.prices.insert("CL".into(), json!({"price": support::seen("82.9205", NOW - 1_000), "mark": support::seen("82.92", NOW - 1_000)}));
+        // owner_s3 has held ETH since before the day; no Derive price a day ago.
+        h.set_now("derive-xyz", "owner_s3", "position_state", vec![support::row("derive-xyz", "owner_s3", NOW, json!({
+            "ticker": "ETH-PERP", "amount": "0.5", "mark_price": "3000"}))]);
+    }
+    let a = pnl::run(&m, &paths, NOW).await.unwrap().expect("due").alert;
+    let cl = a.text.lines().find(|l| l.contains("CL ")).unwrap_or_else(|| panic!("{}", a.text));
+    assert!(cl.ends_with("L -$15.60"), "{cl:?} in\n{}", a.text);
+    let eth = a.text.lines().skip_while(|l| *l != "owner_s3").nth(1).unwrap_or_else(|| panic!("{}", a.text));
+    assert!(eth.starts_with(" ETH") && eth.ends_with("n/a"), "{eth:?} in\n{}", a.text);
 }
 
 /// Every table row of a sent summary fits a phone's line.

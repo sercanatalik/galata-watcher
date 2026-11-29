@@ -6,7 +6,7 @@
 use galata_watcher::alert::{Alert, Kind, LATE_MS};
 use galata_watcher::client::{self, AccountRef, LiveEvent};
 use galata_watcher::config::{self, Config};
-use galata_watcher::stream::{COMBINE_MS, HOLD_MS, StreamState};
+use galata_watcher::stream::{COMBINE_MS, HOLD_MS, KINDS, StreamState};
 use rust_decimal::Decimal;
 use serde_json::{Value, json};
 
@@ -293,26 +293,17 @@ fn position(ticker: &str, size: &str, mark: &str, liquidation: Option<&str>) -> 
     row(json!({"ticker": ticker, "size": size, "mark": mark, "liquidation_price": liquidation}))
 }
 
+/// A Hyperliquid position's near liquidation is the minute check's
+/// (`hyperliquid-marks-from-market-prices`): the stream raises none, even
+/// from a row that is near and carries a mark.
 #[test]
-fn a_hyperliquid_position_near_liquidation_is_alerted_on_one_side_of_the_distance_only() {
+fn a_hyperliquid_position_event_raises_no_near_liquidation_alert() {
     let c = cfg(json!({}));
     let mut s = StreamState::default();
-    let out = s.handle(
-        &main(),
-        "positions",
-        &[position("ETH", "2", "3000", Some("2600")), position("BTC", "1", "60000", Some("40000")), position("SOL", "-5", "140", None)],
-        &c,
-        0,
-    );
-    assert_eq!(out.len(), 1, "ETH at 13.3%; BTC at 33% and SOL without a liquidation price are not");
-    assert_eq!(out[0].text, "ETH near liquidation on main: mark 3,000, liquidation 2,600, 13.3% away");
-    assert_eq!(out[0].account.as_deref(), Some("hyperliquid/main"));
-    // Rate-limited: ten minutes on, still near, quiet.
-    assert!(s.handle(&main(), "positions", &[position("ETH", "2", "3000", Some("2610"))], &c, 10 * 60_000).is_empty());
-    // Just outside the distance.
-    let mut s = StreamState::default();
-    assert!(s.handle(&main(), "positions", &[position("ETH", "1", "3000", Some("2549"))], &c, 0).is_empty(), "15.03%");
-    assert_eq!(s.handle(&main(), "positions", &[position("ETH", "1", "3000", Some("2550"))], &c, 1).len(), 1, "15% exactly");
+    let out = s.handle(&main(), "positions", &[position("ETH", "2", "3000", Some("2600")), position("ETH", "1", "3000", Some("2990"))], &c, 0);
+    assert!(out.is_empty(), "{out:?}");
+    assert!(s.near.is_empty());
+    assert!(!KINDS.contains(&"positions"), "not followed");
 }
 
 #[test]

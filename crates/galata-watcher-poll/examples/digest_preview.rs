@@ -37,7 +37,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let state = State::load(&paths.state())?;
     let accounts = stream::watched(&config, &client).await?;
-    let positions = source::positions(&client, &accounts).await?;
+    let positions = source::with_marks(&client, source::positions(&client, &accounts).await?, now).await?;
     let orders = source::open_orders(&client, &accounts).await?;
     let pnl = day_pnl(&client, &positions, now).await?;
     let armed = config.levels.iter().filter(|l| state.is_armed(l)).count();

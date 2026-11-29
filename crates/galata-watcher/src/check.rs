@@ -1,8 +1,11 @@
 //! The minute check: the call levels, judged from galata-markets' prices
-//! since the previous check (`move-watcher-onto-markets`, design D4).
+//! since the previous check (`move-watcher-onto-markets`, design D4), and
+//! each watched Hyperliquid position's distance to liquidation, judged
+//! against its market's mark (`hyperliquid-marks-from-market-prices`, D2).
 //!
-//! Take-profits, stop-losses, liquidations and near-liquidation come from
-//! the account stream instead (`stream`, design D1), within seconds.
+//! Take-profits, stop-losses, liquidations and a Derive subaccount's near
+//! liquidation come from the account stream instead (`stream`, design D1),
+//! within seconds.
 //!
 //! [`run`] asks galata-markets and decides, but saves nothing. The caller
 //! prints the alerts and only then calls [`commit`], so a crash in between
@@ -14,12 +17,14 @@ use std::io;
 use serde::{Deserialize, Serialize};
 
 use crate::alert::Alert;
-use crate::client::{Client, ClientError};
+use crate::client::{AccountRef, Client, ClientError};
 use crate::config::{self, Config};
 use crate::files::{self, Paths};
 use crate::levels;
+use crate::nearliq;
 use crate::source;
 use crate::state::State;
+use crate::stream;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CheckError {
@@ -86,8 +91,9 @@ impl Markets {
     }
 }
 
-/// Check the levels once, as of `now_ms`. Asks nothing while no level is
-/// armed.
+/// Check the levels and the Hyperliquid positions once, as of `now_ms`.
+/// Asks nothing while no level is armed and no Hyperliquid account can be
+/// watched.
 pub async fn run(galata: &Markets, paths: &Paths, now_ms: u64) -> Result<Outcome, CheckError> {
     let config = load_config(paths)?;
     let mut state = State::load(&paths.state())?;
@@ -96,10 +102,49 @@ pub async fn run(galata: &Markets, paths: &Paths, now_ms: u64) -> Result<Outcome
     // market's high and low since then.
     let window = levels::window_start(state.last_ok_ms, now_ms);
     let markets = levels::markets_to_read(&config.levels, &state);
-    let ranges = if markets.is_empty() { Default::default() } else { source::prices(&galata.client()?, &markets, Some(window)).await? };
-    let alerts = levels::check(&config.levels, &ranges, &mut state, window, now_ms);
+    // Near liquidation of Hyperliquid positions: their accounts named, or
+    // every account galata-markets serves. Without `markets_url` nothing is
+    // watched, and a first configuration may not have one yet.
+    let near = config.markets_url.is_some()
+        && config.accounts.as_ref().is_none_or(|named| named.iter().any(|a| a.venue == source::MARKETS_VENUE));
+    let client = if markets.is_empty() && !near { None } else { Some(galata.client()?) };
+
+    let mut alerts = match &client {
+        Some(c) if !markets.is_empty() => {
+            let ranges = source::prices(c, &markets, Some(window)).await?;
+            levels::check(&config.levels, &ranges, &mut state, window, now_ms)
+        }
+        _ => Vec::new(),
+    };
+    if let Some(c) = client.as_ref().filter(|_| near) {
+        alerts.extend(near_positions(c, &config, &mut state, now_ms).await?);
+    }
     state.last_ok_ms = Some(now_ms);
     Ok(Outcome { alerts, state, config })
+}
+
+/// **Near liquidation of each watched Hyperliquid position**
+/// (`hyperliquid-marks-from-market-prices`, D2): its mark from the market's
+/// prices, since the account answer carries none, judged every minute, since
+/// the stream sees a position only when it changes. A position without a
+/// liquidation price, or whose mark is stale or not served, is not judged.
+async fn near_positions(client: &Client, config: &Config, state: &mut State, now_ms: u64) -> Result<Vec<Alert>, CheckError> {
+    let accounts: Vec<AccountRef> = stream::watched(config, client)
+        .await?
+        .into_iter()
+        .filter(|a| a.venue == source::MARKETS_VENUE)
+        .collect();
+    if accounts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let positions = source::with_marks(client, source::positions(client, &accounts).await?, now_ms).await?;
+    Ok(positions
+        .iter()
+        .filter_map(|p| {
+            let (mark, liquidation) = (p.mark?, p.liquidation?);
+            nearliq::position_alert(&mut state.near_positions, &p.account, &p.market, p.size, mark, liquidation, config.near_liquidation_pct, now_ms)
+        })
+        .collect())
 }
 
 /// Save a check's outcome: alerts first, then state, then health.
