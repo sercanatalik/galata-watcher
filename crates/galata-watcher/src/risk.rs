@@ -17,7 +17,7 @@ use serde_json::Value;
 
 use crate::alert;
 use crate::client::Client;
-use crate::message::{Align, Message, text as words};
+use crate::message::{Align, Fit, Message, text as words};
 
 /// A measurement older than this is stated with its age.
 pub const STALE_MS: u64 = 15 * 60 * 1000;
@@ -132,25 +132,22 @@ pub fn with_risk(m: Message, risk: &BookRisk) -> Message {
             if let Some(g) = gross_usd {
                 rows.push(vec!["Gross".into(), dollars(*g)]);
             }
+            // The factor's name goes with its label, where a long one can be
+            // cut to fit the phone's width; the figures are never cut.
             if let Some((factor, share)) = largest {
-                rows.push(vec![
-                    "Largest".into(),
-                    format!("{factor} {share:.0}% of VaR"),
-                ]);
+                rows.push(vec![format!("Largest {factor}"), format!("{share:.0}% of VaR")]);
             }
             if let Some(o) = options {
                 let or_not = |v: Option<f64>| v.map_or_else(|| "not measured".to_string(), dollars);
                 rows.push(vec!["Gamma 99%".into(), or_not(o.gamma_loss_99_usd)]);
-                rows.push(vec![
-                    "Vega".into(),
-                    format!("{} at +{} vol", or_not(o.vega_loss_usd), o.vega_shock_points),
-                ]);
+                rows.push(vec![format!("Vega at +{} vol", o.vega_shock_points), or_not(o.vega_loss_usd)]);
             }
             let heading = match stale_min {
                 Some(min) => format!("Book risk, measured {min} min ago"),
                 None => "Book risk".to_string(),
             };
-            m.heading(heading).table(rows, &[Align::Left, Align::Right])
+            let fit = Fit { width: crate::pnl::WIDTH, shrink: 0 };
+            m.heading(heading).table_fit(rows, &[Align::Left, Align::Right], 2, fit)
         }
         BookRisk::Unmeasured { what, why } => m.line(vec![words(format!(
             "Book risk not measured: {what}, {why}."
@@ -209,8 +206,24 @@ mod tests {
         }));
         let text = with_risk(Message::new(), &read(Some(&a), NOW)).plain();
         assert!(text.contains("Gamma 99%") && text.contains("$195"), "{text}");
-        assert!(text.contains("Vega") && text.contains("$300 at +5 vol"), "{text}");
+        assert!(text.contains("Vega at +5 vol $300"), "{text}");
         assert!(!text.contains("$2,000") && !text.contains("net"), "no breakdown: {text}");
+    }
+
+    #[test]
+    fn the_block_fits_the_phone_and_cuts_only_a_long_factor_name() {
+        let a = answer(json!({
+            "schema": 2, "measured_at": NOW * 1000, "var_99_usd": 12345.0, "gross_usd": 1234567.0,
+            "unmeasured": [], "factors": [{"factor": "xyz:A_VERY_LONG_FACTOR", "share_pct": 99.0}],
+            "options": {"gamma_loss_99_usd": null, "vega_loss_usd": 300.0, "vega_shock_points": 5.0,
+                        "underlyings": [{"factor": "ETH"}], "unmeasured": []}
+        }));
+        let m = with_risk(Message::new(), &read(Some(&a), NOW));
+        let rows: Vec<String> = m.html().lines().filter_map(|l| Some(l.split("<code>").nth(1)?.split("</code>").next()?.to_string())).collect();
+        assert!(rows.iter().all(|r| r.chars().count() <= crate::pnl::WIDTH), "{rows:#?}");
+        let text = m.plain();
+        assert!(text.contains("Largest xyz:A_VER… 99% of VaR"), "{text}");
+        assert!(text.contains("1-day VaR 99% $12,345") && text.contains("Gamma 99% not measured"), "{text}");
     }
 
     #[test]

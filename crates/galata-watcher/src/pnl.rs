@@ -28,9 +28,9 @@ use crate::check::{self, CheckError};
 use crate::client::{AccountRef, Client};
 use crate::config::Config;
 use crate::daypnl::{self, DAY_MS, day_pnl, usd};
-use crate::digest::label;
 use crate::files::{self, Paths};
-use crate::message::{Align, Message, bold, text as words};
+use crate::message::{Align, Fit, Message, bold, text as words};
+use crate::names;
 use crate::source::{self, Fill, PnlPoint, Position};
 use crate::stream;
 
@@ -141,6 +141,16 @@ impl Windows {
     }
 }
 
+impl Windows {
+    /// Whether the account is left out of the summary (`pnl-summary`, "Idle
+    /// accounts are left out"): no position held and nothing gained or lost
+    /// over 24 hours, whatever its balance. An account emptied today is
+    /// still shown, with the day's change.
+    pub fn is_idle(&self, holds_positions: bool) -> bool {
+        !holds_positions && self.day.is_none_or(|d| d.round_dp(2).is_zero())
+    }
+}
+
 fn or_na(d: Option<Decimal>) -> String {
     d.map_or("n/a".into(), usd)
 }
@@ -199,8 +209,9 @@ pub fn last_trades(fills: &[Fill], n: usize) -> Vec<Trade> {
         .collect()
 }
 
-/// A trade's time in the digest's zone, short enough for a phone: `14:21`
-/// today, `Fri 23:41` within the last six days, `13 Nov` before.
+/// A time in the digest's zone, short enough for a phone: `14:21` today,
+/// `Fri 23:41` within the last six days, `13 Nov` before. The previews'
+/// headers use it; the summary's trades give their [`age`] instead.
 pub fn trade_time(ms: u64, now_ms: u64, zone: &str) -> String {
     let Ok(tz) = TimeZone::get(zone) else {
         return crate::alert::utc(ms);
@@ -214,69 +225,98 @@ pub fn trade_time(ms: u64, now_ms: u64, zone: &str) -> String {
     }
 }
 
-/// The summary. `windows` are each account's, in the order watched; one
-/// account's are shown bare, several each under its alias. `pnl` is each
-/// position's 24-hour PNL by [`daypnl::key`]; a position missing from it
-/// reads `n/a`. `trades` come with their times already written, newest
-/// first.
-///
-/// An account's positions are reconciled against its 24h window with a
-/// "Closed / other" row when every one of them has a figure: what the window
-/// holds that open positions do not.
-pub fn message(time: &str, windows: &[(AccountRef, Windows)], positions: &[Position], pnl: &HashMap<String, Decimal>, trades: &[(String, Trade)]) -> Message {
-    let money = [Align::Left, Align::Right, Align::Right];
-    let several = windows.len() > 1;
-    let mut m = Message::new().icon("📊").line(vec![bold(format!("PnL summary, {time}"))]);
-    for (account, w) in windows {
-        if several || w.value_change {
-            let what = if w.value_change { format!("{}, value change", account.alias) } else { account.alias.clone() };
-            m = m.heading(what);
-        }
-        m = m.table(
-            vec![
-                vec!["24h".into(), or_na(w.day)],
-                vec!["30D".into(), or_na(w.month)],
-                vec!["All-time".into(), or_na(w.all_time)],
-            ],
-            &money,
-        );
+/// How wide, in characters, every table row of the summary may be: what a
+/// phone shows on one line of a quote block, with room to spare.
+pub const WIDTH: usize = 32;
+
+/// A trade's age at `now_ms`, rounded down: `12m` under an hour, `9h` under
+/// a day, `2d` beyond.
+pub fn age(ms: u64, now_ms: u64) -> String {
+    let min = now_ms.saturating_sub(ms) / 60_000;
+    match min {
+        0..60 => format!("{min}m"),
+        60..1440 => format!("{}h", min / 60),
+        _ => format!("{}d", min / 1440),
     }
+}
+
+/// The summary (`pnl-summary`; `redesign-pnl-summary-message`, design D5).
+///
+/// `windows` are each account's, in the order watched. Accounts that are
+/// idle ([`Windows::is_idle`]) are left out; the rest are one grid, a row
+/// each, and the accounts whose windows are value changes are named under
+/// it. `pnl` is each position's 24-hour PNL by [`daypnl::key`]; a position
+/// missing from it reads `n/a`. Positions are grouped under their account's
+/// name, and an account's group ends with a "closed / other" row when every
+/// position in it has a figure: what the 24h window holds that open
+/// positions do not. `trades` come with their ages already written, newest
+/// first. Markets are named over positions and trades together
+/// ([`names::names`]), and every table row fits [`WIDTH`].
+pub fn message(time: &str, windows: &[(AccountRef, Windows)], positions: &[Position], pnl: &HashMap<String, Decimal>, trades: &[(String, Trade)]) -> Message {
+    let name_fit = Fit { width: WIDTH, shrink: 0 };
+    let mut m = Message::new().icon("📊").line(vec![bold(format!("PnL summary, {time}"))]);
+
+    let holds = |a: &AccountRef| positions.iter().any(|p| &p.account == a);
+    let shown: Vec<&(AccountRef, Windows)> = windows.iter().filter(|(a, w)| !w.is_idle(holds(a))).collect();
+    if shown.is_empty() {
+        m = m.line(vec![words("No account has positions or a change over 24 hours.")]);
+    } else {
+        let short = |d: Option<Decimal>| d.map_or("n/a".into(), daypnl::usd_short);
+        let mut rows = vec![vec![String::new(), "24h".into(), "30D".into(), "All".into()]];
+        rows.extend(shown.iter().map(|(a, w)| vec![a.alias.clone(), short(w.day), short(w.month), short(w.all_time)]));
+        m = m.table_fit(rows, &[Align::Left, Align::Right, Align::Right, Align::Right], 1, name_fit);
+        let changes: Vec<&str> = shown.iter().filter(|(_, w)| w.value_change).map(|(a, _)| a.alias.as_str()).collect();
+        if !changes.is_empty() {
+            m = m.line(vec![words(format!("Value change: {}", changes.join(", ")))]);
+        }
+    }
+
+    let names = names::names(positions.iter().map(|p| p.market.as_str()).chain(trades.iter().map(|(_, t)| t.market.as_str())));
     if positions.is_empty() {
         m = m.line(vec![words("No open positions.")]);
     } else {
-        let mut rows: Vec<Vec<String>> = positions
-            .iter()
-            .map(|p| {
-                let side = if p.long() { "long" } else { "short" };
-                vec![label(p, positions), side.into(), or_na(pnl.get(&daypnl::key(p)).copied())]
-            })
-            .collect();
-        for (account, w) in windows {
-            let own: Vec<&Position> = positions.iter().filter(|p| &p.account == account).collect();
-            if own.is_empty() || w.value_change {
-                continue;
-            }
-            let listed: Option<Decimal> = own.iter().map(|p| pnl.get(&daypnl::key(p)).copied()).sum();
-            if let (Some(day), Some(listed)) = (w.day, listed) {
-                let what = if several { format!("{} closed / other", account.alias) } else { "Closed / other".into() };
-                rows.push(vec![what, String::new(), usd(day - listed)]);
+        // Accounts in the order watched, then any account not watched.
+        let mut accounts: Vec<&AccountRef> = windows.iter().map(|(a, _)| a).collect();
+        for p in positions {
+            if !accounts.contains(&&p.account) {
+                accounts.push(&p.account);
             }
         }
-        m = m.heading("Open positions").table(rows, &[Align::Left, Align::Left, Align::Right]);
+        let mut rows: Vec<Vec<String>> = Vec::new();
+        for account in accounts {
+            let own: Vec<&Position> = positions.iter().filter(|p| &p.account == account).collect();
+            if own.is_empty() {
+                continue;
+            }
+            rows.push(vec![account.alias.clone()]);
+            for p in &own {
+                let side = if p.long() { "L" } else { "S" };
+                rows.push(vec![format!(" {}", names[&p.market]), side.into(), or_na(pnl.get(&daypnl::key(p)).copied())]);
+            }
+            let w = windows.iter().find(|(a, _)| a == account).map(|(_, w)| w);
+            if let Some(w) = w.filter(|w| !w.value_change) {
+                let listed: Option<Decimal> = own.iter().map(|p| pnl.get(&daypnl::key(p)).copied()).sum();
+                if let (Some(day), Some(listed)) = (w.day, listed) {
+                    rows.push(vec![" closed / other".into(), String::new(), usd(day - listed)]);
+                }
+            }
+        }
+        m = m.heading("Open positions").table_fit(rows, &[Align::Left, Align::Left, Align::Right], 2, name_fit);
     }
+
     if !trades.is_empty() {
         let rows = trades
             .iter()
-            .map(|(when, t)| {
+            .map(|(age, t)| {
                 let side = match t.side {
                     Side::Buy => "B",
                     Side::Sell => "S",
                 };
-                vec![when.clone(), t.market.clone(), side.into(), amount(t.size), format!("@{}", amount(t.price))]
+                vec![age.clone(), names[&t.market].clone(), side.into(), amount(t.size), format!("@{}", amount(t.price))]
             })
             .collect();
-        // One space apart, so a row fits a phone's width.
-        m = m.heading("Last trades").table_spaced(rows, &[Align::Left, Align::Left, Align::Left, Align::Right, Align::Left], 1);
+        let align = [Align::Right, Align::Left, Align::Left, Align::Right, Align::Left];
+        m = m.heading("Last trades").table_fit(rows, &align, 1, Fit { width: WIDTH, shrink: 1 });
     }
     m
 }
@@ -324,7 +364,7 @@ pub async fn run(galata: &check::Markets, paths: &Paths, now_ms: u64) -> Result<
     let pnl = day_pnl(client, &positions, now_ms).await?;
     let trades: Vec<(String, Trade)> = last_trades(&fills, LAST_TRADES)
         .into_iter()
-        .map(|t| (trade_time(t.time_ms, now_ms, &config.digest.zone), t))
+        .map(|t| (age(t.time_ms, now_ms), t))
         .collect();
     // The book's risk across every venue (add-risk-controls): asked once,
     // and an answer that cannot be had is said, never a failed summary.
@@ -483,9 +523,15 @@ mod tests {
     }
 
     #[test]
-    fn three_windows_are_signed_and_rounded() {
-        let t = text("14:30", &one(windows("1234.6", "-4102.2", "18870")), &[], &HashMap::new(), &[]);
-        assert_eq!(t, "PnL summary, 14:30\n24h +$1,235\n30D -$4,102\nAll-time +$18,870\nNo open positions.");
+    fn three_windows_are_one_grid_row() {
+        let m = message("14:30", &one(windows("1234.6", "-4102.2", "18870")), &[], &HashMap::new(), &[]);
+        assert_eq!(m.plain(), "PnL summary, 14:30\n24h 30D All\nmain +$1,235 -$4,102 +$18.9k\nNo open positions.");
+        assert_eq!(
+            m.html(),
+            "📊 <b>PnL summary, 14:30</b>\n\
+             <blockquote><code>         24h     30D     All</code>\n<code>main +$1,235 -$4,102 +$18.9k</code></blockquote>\n\
+             No open positions."
+        );
     }
 
     #[test]
@@ -494,24 +540,45 @@ mod tests {
             all_time: None,
             ..windows("10", "20", "0")
         };
-        let t = text("09:00", &one(w), &[], &HashMap::new(), &[]);
-        assert!(t.contains("All-time n/a"), "{t}");
+        let t = text("09:00", &one(w), &[position("BTC", "1")], &HashMap::new(), &[]);
+        assert!(t.contains("main +$10.00 +$20.00 n/a"), "{t}");
     }
 
     #[test]
-    fn positions_are_listed_with_side_and_day_pnl_and_reconciled() {
+    fn idle_accounts_are_left_out_and_all_idle_is_said() {
+        let never_funded = (AccountRef::new("derive-xyz", "sub_a"), Windows { value_change: true, ..Windows::default() });
+        let idle = (AccountRef::new("derive-xyz", "sub_b"), Windows { all_time: Some(Decimal::ZERO), value_change: true, ..Windows::default() });
+        let emptied = (AccountRef::new("derive-xyz", "sub_c"), Windows { day: Some(d("-500")), value_change: true, ..Windows::default() });
+        let t = text("14:30", &[(main(), windows("1", "2", "3")), never_funded.clone(), idle, emptied], &[], &HashMap::new(), &[]);
+        assert!(!t.contains("sub_a") && !t.contains("sub_b"), "{t}");
+        assert!(t.contains("sub_c -$500 n/a n/a") && t.contains("Value change: sub_c"), "{t}");
+        let t = text("14:30", std::slice::from_ref(&never_funded), &[], &HashMap::new(), &[]);
+        assert_eq!(t, "PnL summary, 14:30\nNo account has positions or a change over 24 hours.\nNo open positions.");
+    }
+
+    #[test]
+    fn an_account_holding_a_position_is_shown_without_a_days_change() {
+        let w = Windows::default();
+        let t = text("14:30", &one(w), &[position("BTC", "1")], &HashMap::new(), &[]);
+        assert!(t.contains("main n/a n/a n/a"), "{t}");
+    }
+
+    #[test]
+    fn positions_are_grouped_with_side_and_day_pnl_and_reconciled() {
         let pnl = by_key(&[("BTC", "912"), ("ETH", "-140")]);
-        let t = text(
-            "14:30",
-            &one(windows("1235", "-4102", "18870")),
-            &[position("BTC", "0.5"), position("ETH", "-2")],
-            &pnl,
-            &[],
-        );
+        let m = message("14:30", &one(windows("1235", "-4102", "18870")), &[position("BTC", "0.5"), position("ETH", "-2")], &pnl, &[]);
         assert_eq!(
-            t,
-            "PnL summary, 14:30\n24h +$1,235\n30D -$4,102\nAll-time +$18,870\n\
-             Open positions:\nBTC long +$912\nETH short -$140\nClosed / other +$463"
+            m.plain(),
+            "PnL summary, 14:30\n24h 30D All\nmain +$1,235 -$4,102 +$18.9k\n\
+             Open positions:\nmain\n BTC L +$912\n ETH S -$140\n closed / other +$463"
+        );
+        assert!(
+            m.html().ends_with(
+                "<b>Open positions</b>\n<blockquote><code>main</code>\n<code> BTC             L  +$912</code>\n\
+                 <code> ETH             S  -$140</code>\n<code> closed / other     +$463</code></blockquote>"
+            ),
+            "{}",
+            m.html()
         );
     }
 
@@ -546,42 +613,91 @@ mod tests {
     }
 
     #[test]
-    fn trade_times_are_local_and_dated_before_today() {
+    fn the_headers_clock_time_is_local() {
         let now = ms("2026-11-20T14:30:00Z");
         assert_eq!(trade_time(ms("2026-11-20T14:21:00Z"), now, "Europe/London"), "14:21");
         assert_eq!(trade_time(ms("2026-11-20T14:21:00Z"), now, "Europe/Istanbul"), "17:21");
-        assert_eq!(trade_time(ms("2026-11-19T09:05:00Z"), now, "Europe/London"), "Thu 09:05");
-        assert_eq!(trade_time(ms("2026-11-13T09:05:00Z"), now, "Europe/London"), "13 Nov");
+    }
+
+    #[test]
+    fn a_trades_age_is_rounded_down_to_its_unit() {
+        let now = ms("2026-11-20T14:30:00Z");
+        assert_eq!(age(now - 40_000, now), "0m");
+        assert_eq!(age(now - (12 * 60 + 40) * 1000, now), "12m");
+        assert_eq!(age(now - 59 * 60_000, now), "59m");
+        assert_eq!(age(now - 60 * 60_000, now), "1h");
+        assert_eq!(age(ms("2026-11-20T05:29:00Z"), now), "9h");
+        // Yesterday's 09:05, from the 14:30 summary.
+        assert_eq!(age(ms("2026-11-19T09:05:00Z"), now), "1d");
+        assert_eq!(age(ms("2026-11-13T09:05:00Z"), now), "7d");
+        assert_eq!(age(now + 5_000, now), "0m", "a clock a little ahead is now");
     }
 
     #[test]
     fn the_summary_ends_with_the_last_trades() {
         let trades = vec![
-            ("14:21".to_string(), Trade { market: "BTC".into(), side: Side::Sell, size: d("0.05"), price: d("59300"), time_ms: 0 }),
-            ("Thu 09:05".to_string(), Trade { market: "ETH".into(), side: Side::Buy, size: d("1.2"), price: d("3012.5"), time_ms: 0 }),
+            ("9m".to_string(), Trade { market: "BTC".into(), side: Side::Sell, size: d("0.05"), price: d("59300"), time_ms: 0 }),
+            ("1d".to_string(), Trade { market: "ETH-PERP".into(), side: Side::Buy, size: d("1.2"), price: d("3012.5"), time_ms: 0 }),
         ];
         let m = message("14:30", &one(windows("1235", "-4102", "18870")), &[], &HashMap::new(), &trades);
         assert_eq!(
             m.plain(),
-            "PnL summary, 14:30\n24h +$1,235\n30D -$4,102\nAll-time +$18,870\nNo open positions.\n\
-             Last trades:\n14:21 BTC S 0.05 @59,300\nThu 09:05 ETH B 1.2 @3,012.5"
+            "PnL summary, 14:30\n24h 30D All\nmain +$1,235 -$4,102 +$18.9k\nNo open positions.\n\
+             Last trades:\n9m BTC S 0.05 @59,300\n1d ETH B 1.2 @3,012.5"
         );
-        assert_eq!(
-            m.html(),
-            "📊 <b>PnL summary, 14:30</b>\n\
-             <blockquote><code>24h        +$1,235</code>\n<code>30D        -$4,102</code>\n<code>All-time  +$18,870</code></blockquote>\n\
-             No open positions.\n\
-             <b>Last trades</b>\n\
-             <blockquote><code>14:21     BTC S 0.05 @59,300</code>\n<code>Thu 09:05 ETH B  1.2 @3,012.5</code></blockquote>"
+        assert!(
+            m.html().ends_with("<b>Last trades</b>\n<blockquote><code>9m BTC S 0.05 @59,300</code>\n<code>1d ETH B  1.2 @3,012.5</code></blockquote>"),
+            "{}",
+            m.html()
         );
+    }
+
+    #[test]
+    fn an_option_reads_alike_in_positions_and_trades() {
+        let mut held = position("ETH-20270319-2400-P", "-5");
+        held.account = AccountRef::new("derive-xyz", "owner_s3");
+        let traded = Trade { market: "ETH-20270226-2400-P".into(), side: Side::Sell, size: d("3"), price: d("88"), time_ms: 0 };
+        let solo = Trade { market: "ETH-20270319-2800-C".into(), side: Side::Sell, size: d("5"), price: d("40"), time_ms: 0 };
+        let w = Windows { value_change: true, ..windows("1", "2", "3") };
+        let t = text("14:30", &[(held.account.clone(), w)], &[held], &HashMap::new(), &[("2h".into(), traded), ("3h".into(), solo)]);
+        assert!(t.contains("\n ETH 2400P 19 S n/a\n"), "{t}");
+        assert!(t.contains("\n2h ETH 2400P 26 S 3 @88\n3h ETH 2800C S 5 @40"), "{t}");
+    }
+
+    #[test]
+    fn every_row_of_a_crowded_summary_fits_the_phone() {
+        let s3 = AccountRef::new("derive-xyz", "owner_s3");
+        let long = AccountRef::new("hyperliquid", "a_rather_long_alias");
+        let on = |a: &AccountRef, market: &str, size: &str| Position { account: a.clone(), ..position(market, size) };
+        let positions = [
+            position("xyz:BRENTOIL", "-120"),
+            on(&s3, "ETH-PERP", "2"),
+            on(&s3, "ETH-20270319-2400-P", "-5"),
+            on(&s3, "ETH-20270619-2400-P", "-5"),
+            on(&long, "HYPE", "1500"),
+        ];
+        let pnl: HashMap<String, Decimal> = positions.iter().map(|p| (daypnl::key(p), d("-123456.78"))).collect();
+        let big = windows("-1234567", "98765432", "-99999");
+        let windows = [(main(), big.clone()), (s3.clone(), Windows { value_change: true, ..big.clone() }), (long.clone(), big)];
+        let trade = |market: &str, size: &str, price: &str| Trade { market: market.into(), side: Side::Sell, size: d(size), price: d(price), time_ms: 0 };
+        let trades = [
+            ("59m".to_string(), trade("ETH-20270619-2400-P", "12.345", "1234.56")),
+            ("23h".to_string(), trade("xyz:BRENTOIL", "1234.5678", "98765.4321")),
+            ("29d".to_string(), trade("ETH-PERP", "0.75", "2210.5")),
+        ];
+        let html = crate::risk::with_risk(message("14:30", &windows, &positions, &pnl, &trades), &crate::risk::BookRisk::Unavailable).html();
+        for row in html.lines().filter_map(|l| l.split("<code>").nth(1)?.split("</code>").next()) {
+            assert!(row.chars().count() <= WIDTH, "{row:?} in\n{html}");
+        }
+        assert!(html.contains("ETH 2400P 19Mar") && html.contains("ETH 2400P 19Jun"), "{html}");
     }
 
     #[test]
     fn a_position_without_a_day_old_price_reads_n_a_and_drops_the_reconciliation() {
         let pnl = by_key(&[("BTC", "912")]);
         let t = text("14:30", &one(windows("1235", "0", "0")), &[position("BTC", "1"), position("ETH", "-1")], &pnl, &[]);
-        assert!(t.contains("ETH short n/a"), "{t}");
-        assert!(!t.contains("Closed / other"), "{t}");
+        assert!(t.contains(" ETH S n/a"), "{t}");
+        assert!(!t.contains("closed / other"), "{t}");
     }
 
     #[test]
@@ -592,7 +708,7 @@ mod tests {
             ..windows("0", "1", "2")
         };
         let t = text("14:30", &one(w), &[position("BTC", "1")], &pnl, &[]);
-        assert!(t.contains("24h n/a") && !t.contains("Closed / other"), "{t}");
+        assert!(t.contains("main n/a") && !t.contains("closed / other"), "{t}");
     }
 
     fn point(window: &str, time_ms: u64, pnl: Option<&str>, value: Option<&str>) -> PnlPoint {
@@ -611,6 +727,15 @@ mod tests {
     }
 
     #[test]
+    fn an_account_is_idle_with_no_position_and_no_days_change() {
+        assert!(Windows::default().is_idle(false), "never funded");
+        assert!(windows("0", "5", "2500").is_idle(false), "funded but idle: whatever its balance");
+        assert!(!Windows { day: Some(d("-500")), ..Windows::default() }.is_idle(false), "shown the day it is emptied");
+        assert!(!Windows::default().is_idle(true), "a position held keeps it");
+        assert!(Windows { day: Some(d("0.004")), ..Windows::default() }.is_idle(false), "less than a cent is nothing");
+    }
+
+    #[test]
     fn a_derive_subaccounts_windows_are_its_value_change() {
         let now = 40 * DAY_MS;
         let w = Windows::value_changes(
@@ -624,7 +749,7 @@ mod tests {
         assert_eq!((w.day, w.month, w.all_time), (Some(d("450")), Some(d("1450")), Some(d("1450"))));
         let derive = (AccountRef::new("derive-xyz", "owner_s3"), w);
         let t = text("14:30", std::slice::from_ref(&derive), &[], &HashMap::new(), &[]);
-        assert!(t.starts_with("PnL summary, 14:30\nowner_s3, value change:\n24h +$450\n"), "{t}");
+        assert!(t.starts_with("PnL summary, 14:30\n24h 30D All\nowner_s3 +$450 +$1,450 +$1,450\nValue change: owner_s3\n"), "{t}");
         // A subaccount newer than the window has none for it.
         let young = Windows::value_changes(&[point("3600", now - 60_000, None, Some("9450"))], now);
         assert_eq!((young.day, young.month, young.all_time), (None, None, Some(Decimal::ZERO)));
@@ -647,11 +772,12 @@ mod tests {
             &by_key(&[("BTC", "912")]),
             &[],
         );
+        // owner_s3's are value changes: no closed / other row for it.
         assert_eq!(
             t,
-            "PnL summary, 14:30\nmain:\n24h +$1,235\n30D -$4,102\nAll-time +$18,870\n\
-             owner_s3, value change:\n24h +$450\n30D +$1,450\nAll-time +$1,450\n\
-             Open positions:\nmain BTC long +$912\nowner_s3 ETH-PERP long n/a\nmain closed / other +$323"
+            "PnL summary, 14:30\n24h 30D All\nmain +$1,235 -$4,102 +$18.9k\nowner_s3 +$450 +$1,450 +$1,450\n\
+             Value change: owner_s3\n\
+             Open positions:\nmain\n BTC L +$912\n closed / other +$323\nowner_s3\n ETH L n/a"
         );
     }
 }

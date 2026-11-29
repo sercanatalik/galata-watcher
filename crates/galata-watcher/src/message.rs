@@ -33,8 +33,17 @@ enum Block {
     /// A section's name: `Open positions:` in plain text, bold in HTML.
     Heading(String),
     /// Rows of cells. Plain text joins a row's non-empty cells with one
-    /// space; HTML pads them into columns `gap` spaces apart.
+    /// space; HTML pads them into columns `gap` spaces apart. Rows are
+    /// already cut to fit, if the table has a bound.
     Table { rows: Vec<Vec<String>>, align: Vec<Align>, gap: usize },
+}
+
+/// A table's bound: no padded row longer than `width` characters, made so
+/// by cutting the cells of column `shrink` from their end, marked `…`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Fit {
+    pub width: usize,
+    pub shrink: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -77,6 +86,14 @@ impl Message {
             self.blocks.push(Block::Table { rows, align: align.to_vec(), gap });
         }
         self
+    }
+
+    /// A table whose padded rows are no longer than `fit.width`: where they
+    /// would be, the cells of column `fit.shrink` are cut from their end and
+    /// end with `…`. Figures in the other columns are never cut.
+    pub fn table_fit(self, rows: Vec<Vec<String>>, align: &[Align], gap: usize, fit: Fit) -> Self {
+        let rows = fit_rows(rows, align, gap, fit);
+        self.table_spaced(rows, align, gap)
     }
 
     pub fn plain(&self) -> String {
@@ -138,17 +155,75 @@ impl Message {
     }
 }
 
+fn chars(s: &str) -> usize {
+    s.chars().count()
+}
+
+/// Whether row `r` has a non-empty cell after column `c`.
+fn more_after(r: &[String], c: usize) -> bool {
+    r.iter().skip(c + 1).any(|s| !s.is_empty())
+}
+
+/// Each column's width. A left-aligned cell with nothing after it in its
+/// row does not widen its column: it is the row's end and pads nothing, so
+/// a group's name on a row of its own does not push the figures aside.
+fn widths(rows: &[Vec<String>], align: &[Align]) -> Vec<usize> {
+    let n = rows.iter().map(Vec::len).max().unwrap_or(0);
+    (0..n)
+        .map(|c| {
+            let left = align.get(c).copied().unwrap_or(Align::Left) == Align::Left;
+            rows.iter()
+                .filter(|r| !left || c + 1 == n || more_after(r, c))
+                .filter_map(|r| r.get(c))
+                .map(|s| chars(s))
+                .max()
+                .unwrap_or(0)
+        })
+        .collect()
+}
+
+/// `s` cut to `max` characters, ending with `…` when cut.
+fn cut(s: &str, max: usize) -> String {
+    if chars(s) <= max {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    out
+}
+
+/// `rows` with column `fit.shrink` cut so that no padded row is longer than
+/// `fit.width`.
+fn fit_rows(mut rows: Vec<Vec<String>>, align: &[Align], gap: usize, fit: Fit) -> Vec<Vec<String>> {
+    let c = fit.shrink;
+    let w = widths(&rows, align);
+    if c >= w.len() {
+        return rows;
+    }
+    let others: usize = w.iter().enumerate().filter(|(i, _)| *i != c).map(|(_, x)| x).sum::<usize>() + gap * (w.len() - 1);
+    let within = fit.width.saturating_sub(others);
+    // Where column `c` starts, once cut.
+    let start = w[..c].iter().sum::<usize>() + gap * c;
+    let alone = fit.width.saturating_sub(start);
+    for r in &mut rows {
+        let limit = if more_after(r, c) { within } else { alone };
+        if let Some(cell) = r.get_mut(c) {
+            *cell = cut(cell, limit);
+        }
+    }
+    rows
+}
+
 /// Rows padded into columns, `gap` spaces apart. Empty cells keep their column.
 fn columns(rows: &[Vec<String>], align: &[Align], gap: usize) -> String {
-    let n = rows.iter().map(Vec::len).max().unwrap_or(0);
-    let width = |c: usize| rows.iter().filter_map(|r| r.get(c)).map(|s| s.chars().count()).max().unwrap_or(0);
-    let widths: Vec<usize> = (0..n).map(width).collect();
+    let widths = widths(rows, align);
+    let n = widths.len();
     rows.iter()
         .map(|row| {
             let cells: Vec<String> = (0..n)
                 .map(|c| {
                     let cell = row.get(c).map_or("", String::as_str);
-                    let pad = widths[c] - cell.chars().count();
+                    let pad = widths[c].saturating_sub(chars(cell));
                     match align.get(c).copied().unwrap_or(Align::Left) {
                         Align::Left => format!("{cell}{}", " ".repeat(pad)),
                         Align::Right => format!("{}{cell}", " ".repeat(pad)),
@@ -211,6 +286,48 @@ mod tests {
             "<b>Windows</b>\n<blockquote><code>24h              +$1,235</code>\n\
              <code>All-time        +$18,870</code>\n<code>Closed / other            -$5</code></blockquote>"
         );
+    }
+
+    fn longest(m: &Message) -> usize {
+        m.html()
+            .lines()
+            .filter_map(|l| l.split("<code>").nth(1)?.split("</code>").next())
+            .map(chars)
+            .max()
+            .unwrap_or(0)
+    }
+
+    #[test]
+    fn a_bounded_table_cuts_its_shrinkable_column_to_the_bound() {
+        let rows = vec![
+            vec!["a_very_long_market_name".to_string(), "L".into(), "+$1,235".into()],
+            vec!["BTC".to_string(), "S".into(), "-$140".into()],
+        ];
+        let m = Message::new().table_fit(rows, &[Align::Left, Align::Left, Align::Right], 1, Fit { width: 20, shrink: 0 });
+        assert_eq!(m.plain(), "a_very_lo… L +$1,235\nBTC S -$140");
+        assert_eq!(longest(&m), 20);
+        assert!(m.html().contains("+$1,235") && m.html().contains("-$140"), "figures are never cut");
+    }
+
+    #[test]
+    fn a_name_alone_on_its_row_does_not_widen_its_column() {
+        let rows = vec![vec!["owner_alias_long".to_string()], vec![" BTC".to_string(), "L".into(), "+$9".into()]];
+        let m = Message::new().table_fit(rows, &[Align::Left, Align::Left, Align::Right], 1, Fit { width: 32, shrink: 0 });
+        assert_eq!(m.html(), "<blockquote><code>owner_alias_long</code>\n<code> BTC L +$9</code></blockquote>");
+    }
+
+    #[test]
+    fn a_name_alone_is_cut_only_past_the_whole_width() {
+        let rows = vec![vec!["x".repeat(40)], vec!["BTC".to_string(), "+$9".into()]];
+        let m = Message::new().table_fit(rows, &[Align::Left, Align::Right], 1, Fit { width: 32, shrink: 0 });
+        assert_eq!(longest(&m), 32);
+    }
+
+    #[test]
+    fn a_table_within_its_bound_is_unchanged() {
+        let rows = vec![vec!["BTC".to_string(), "+$9".into()]];
+        let fit = Message::new().table_fit(rows.clone(), &[Align::Left, Align::Right], 2, Fit { width: 32, shrink: 0 });
+        assert_eq!(fit, Message::new().table(rows, &[Align::Left, Align::Right]));
     }
 
     #[test]

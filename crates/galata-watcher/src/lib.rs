@@ -15,6 +15,7 @@ pub mod risk;
 pub mod levels;
 pub mod markets;
 pub mod moves;
+pub mod names;
 pub mod services;
 pub mod source;
 pub mod message;

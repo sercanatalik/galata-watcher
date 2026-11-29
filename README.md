@@ -109,12 +109,20 @@ as its event arrives.
   new Derive subaccount is watched without a restart.
 
 **The PnL summary** gives each watched account's PnL over rolling 24h, 30D
-and all-time windows: Hyperliquid's as the venue states them (perps, spot and
-vaults), Derive's as the change in the subaccount's recorded value, labelled
-a value change. Then each open position's
-24-hour PnL, computed as in the digest, a `Closed / other` line that
-makes the positions add up to the 24h figure, and the last three trades
-(fills of one order together, at their average price). It is sent for each slot on
+and all-time windows, as one grid with a row per account: Hyperliquid's as
+the venue states them (perps, spot and vaults), Derive's as the change in the
+subaccount's recorded value, named under the grid as a value change. An
+account with no position and no change over 24 hours is left out, whatever
+its balance.
+Then the open positions, grouped under each account's name, each with its
+side (`L`/`S`) and 24-hour PnL, computed as in the digest, and a
+`closed / other` row that makes an account's positions add up to its 24h
+figure; then the last three trades by age (`12m`, `9h`, `2d`), fills of one
+order together at their average price. Markets are named short: `ETH-PERP`
+as `ETH`, a Derive option as `ETH 2400P`, with its expiry's day (`19`) only
+when another expiry of the same strike is shown. Every table row is at most
+32 characters, so none wraps on a phone; a name that would make a row longer
+is cut and ends with `…`. It is sent for each slot on
 the hour and the half hour in the digest's time zone, except from 01:00 to
 04:30, within ten minutes of the slot's start or not at all. The last slot
 sent is kept in `pnl.json` on the data volume, so a restart never sends one

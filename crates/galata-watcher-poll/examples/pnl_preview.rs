@@ -47,10 +47,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let day = day_pnl(&client, &positions, now).await?;
     let trades: Vec<_> = pnl::last_trades(&fills, LAST_TRADES)
         .into_iter()
-        .map(|t| (pnl::trade_time(t.time_ms, now, &config.digest.zone), t))
+        .map(|t| (pnl::age(t.time_ms, now), t))
         .collect();
     let time = pnl::trade_time(now, now, &config.digest.zone);
     let m = pnl::message(&format!("{time} (test)"), &windows, &positions, &day, &trades);
+    // The book's risk ends the summary as it is sent.
+    let m = galata_watcher::risk::with_risk(m, &galata_watcher::risk::fetch(&client, now).await);
     println!("{}", if plain { m.plain() } else { m.html() });
     Ok(())
 }

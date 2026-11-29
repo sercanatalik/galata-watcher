@@ -123,7 +123,13 @@ fn no_pnl_summary_names_the_address_or_the_account_value() {
         .collect();
     let value: Decimal = state["marginSummary"]["accountValue"].as_str().unwrap().parse().unwrap();
     // As a figure would read in any of the watcher's formats.
-    let forms = [galata_watcher::alert::amount(value), galata_watcher::daypnl::usd(value)[1..].to_string()];
+    let forms = [
+        galata_watcher::alert::amount(value),
+        galata_watcher::daypnl::usd(value)[1..].to_string(),
+        galata_watcher::daypnl::usd_short(value)[1..].to_string(),
+    ];
+    // An idle account beside the held one, left out of the summary.
+    let idle = AccountRef::new("derive-xyz", "sub_a");
     let mut rng = Rng(0x2545_f491_4f6c_dd1d);
 
     for _ in 0..300 {
@@ -136,6 +142,17 @@ fn no_pnl_summary_names_the_address_or_the_account_value() {
                 value_change: false,
             },
         )];
+        let mut windows = windows;
+        if rng.below(2) == 0 {
+            let none_or_zero = |rng: &mut Rng| if rng.below(2) == 0 { None } else { Some(Decimal::ZERO) };
+            let w = galata_watcher::pnl::Windows {
+                day: none_or_zero(&mut rng),
+                month: maybe_signed(&mut rng, 1_000),
+                all_time: maybe_signed(&mut rng, 1_000),
+                value_change: true,
+            };
+            windows.insert(rng.below(2) as usize, (idle.clone(), w));
+        }
         let mut held = Vec::new();
         let mut pnl = HashMap::new();
         for p in &positions {
@@ -146,10 +163,12 @@ fn no_pnl_summary_names_the_address_or_the_account_value() {
                 }
             }
         }
-        let t = galata_watcher::pnl::text("14:30", &windows, &held, &pnl, &[]);
-        assert!(!t.to_lowercase().contains(&ME[2..]), "{t}");
-        for f in &forms {
-            assert!(!t.contains(f.as_str()), "{t} contains the account value {f}");
+        let m = galata_watcher::pnl::message("14:30", &windows, &held, &pnl, &[]);
+        for t in [m.plain(), m.html()] {
+            assert!(!t.to_lowercase().contains(&ME[2..]), "{t}");
+            for f in &forms {
+                assert!(!t.contains(f.as_str()), "{t} contains the account value {f}");
+            }
         }
     }
 }

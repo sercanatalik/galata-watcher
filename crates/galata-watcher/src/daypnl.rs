@@ -64,6 +64,26 @@ pub fn usd(d: Decimal) -> String {
     }
 }
 
+/// A signed dollar amount in 7 characters or fewer up to $99.9M, for the
+/// PnL summary's grid: as [`usd`] below $10,000, then `+$18.9k`, `+$123k`,
+/// `+$1.2M`. The unit is chosen on the rounded figure, so $9,999.60 reads
+/// `+$10.0k`, never `+$10,000`.
+pub fn usd_short(d: Decimal) -> String {
+    let a = d.abs();
+    if a.round() < Decimal::from(10_000) {
+        return usd(d);
+    }
+    let sign = if d.is_sign_negative() { "-" } else { "+" };
+    let k = a / Decimal::from(1_000);
+    if k.round_dp(1) < Decimal::ONE_HUNDRED {
+        format!("{sign}${:.1}k", k.round_dp(1))
+    } else if k.round() < Decimal::from(1_000) {
+        format!("{sign}${}k", k.round())
+    } else {
+        format!("{sign}${:.1}M", (a / Decimal::from(1_000_000)).round_dp(1))
+    }
+}
+
 /// Each position's PNL over the 24 hours before `now_ms`, by [`key`]. A
 /// position whose price a day ago is needed and not to be had is left out:
 /// a Derive market's, until Derive capture runs.
@@ -89,6 +109,38 @@ pub async fn day_pnl(client: &Client, positions: &[Position], now_ms: u64) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_amounts_change_unit_at_each_bound_and_stay_within_seven() {
+        let cases = [
+            ("99.99", "+$99.99"),
+            ("100", "+$100"),
+            ("9999", "+$9,999"),
+            ("9999.6", "+$10.0k"),
+            ("10000", "+$10.0k"),
+            ("18870", "+$18.9k"),
+            ("99999", "+$100k"),
+            ("100000", "+$100k"),
+            ("123456", "+$123k"),
+            ("999999", "+$1.0M"),
+            ("1000000", "+$1.0M"),
+            ("1234567", "+$1.2M"),
+            ("-4102.2", "-$4,102"),
+            ("-34.94", "-$34.94"),
+            ("-18870", "-$18.9k"),
+            ("0", "+$0.00"),
+        ];
+        for (v, want) in cases {
+            assert_eq!(usd_short(v.parse().unwrap()), want, "{v}");
+        }
+        let mut v = Decimal::new(1, 2);
+        while v < Decimal::from(99_900_000) {
+            for s in [v, -v] {
+                assert!(usd_short(s).chars().count() <= 7, "{s}: {}", usd_short(s));
+            }
+            v = v * Decimal::new(103, 2) + Decimal::new(1, 2);
+        }
+    }
 
     fn main() -> AccountRef {
         AccountRef::new("hyperliquid", "main")

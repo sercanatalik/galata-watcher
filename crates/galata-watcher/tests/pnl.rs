@@ -119,13 +119,13 @@ async fn one_hyperliquid_accounts_summary_is_its_stated_windows_once_per_slot() 
     let lines: Vec<&str> = a.text.lines().collect();
     assert_eq!(
         &lines[..5],
-        ["PnL summary, 14:00", "24h -$8,027", "30D +$72,487", "All-time +$4,416,429", "Open positions:"],
+        ["PnL summary, 14:00", "24h 30D All", "main -$8,027 +$72.5k +$4.4M", "Open positions:", "main"],
         "the recorded windows, as the venue states them"
     );
     // BTC has a price a day ago on the tape; the others do not.
-    assert!(lines[5].starts_with("BTC short ") && !lines[5].ends_with("n/a"), "{}", a.text);
-    assert_eq!(lines[6], "ETH short n/a");
-    assert!(!a.text.contains("Closed / other"), "a position without a price drops it");
+    assert!(lines[5].starts_with(" BTC S ") && !lines[5].ends_with("n/a"), "{}", a.text);
+    assert_eq!(lines[6], " ETH S n/a");
+    assert!(!a.text.contains("closed / other"), "a position without a price drops it");
     // Then the last three trades, one line each.
     let at = lines.iter().position(|l| *l == "Last trades:").expect("a trades section");
     assert_eq!(lines.len(), at + 5, "{}", a.text);
@@ -135,6 +135,7 @@ async fn one_hyperliquid_accounts_summary_is_its_stated_windows_once_per_slot() 
     let html = a.html.as_deref().expect("sent as HTML");
     assert!(html.starts_with("📊 <b>PnL summary, 14:00</b>\n<blockquote><code>"), "{html}");
     assert!(!html.contains("<pre>"), "no copy button over the figures: {html}");
+    assert_rows_fit(html);
     assert!(held.lock().unwrap().asked.iter().all(|q| !q.contains("owner_s3")), "a named account only");
 
     pnl::commit(&paths, &outcome).unwrap();
@@ -147,25 +148,35 @@ async fn one_hyperliquid_accounts_summary_is_its_stated_windows_once_per_slot() 
 }
 
 #[tokio::test]
-async fn every_watched_account_has_its_windows_and_derives_are_its_value_change() {
+async fn every_watched_account_has_its_windows_and_an_idle_derive_is_left_out() {
     let (_held, _d, paths, m) = setup(json!({})).await;
-    let a = pnl::run(&m, &paths, NOW).await.unwrap().expect("due").alert;
-    let lines: Vec<&str> = a.text.lines().collect();
-    assert_eq!(&lines[..5], ["PnL summary, 14:00", "main:", "24h -$8,027", "30D +$72,487", "All-time +$4,416,429"]);
 
     // The recorded value history spans fifteen hours: no day or month
     // window, and all time is the newest value less the first.
+    let derive = client::AccountRef::new("derive-xyz", "owner_s3");
+    let w = pnl::windows(&m.client().unwrap(), &derive, NOW).await.unwrap();
     let values: Vec<(i64, Decimal)> = derive_values()
         .iter()
         .map(|(_, r)| (r["at_micros"].as_i64().unwrap(), r["account_value"].as_str().unwrap().parse().unwrap()))
         .collect();
     let first = values.iter().min_by_key(|(t, _)| *t).unwrap().1;
     let newest = values.iter().max_by_key(|(t, _)| *t).unwrap().1;
-    let all_time = galata_watcher::daypnl::usd(newest - first);
-    assert_eq!(&lines[5..9], ["owner_s3, value change:", "24h n/a", "30D n/a", &format!("All-time {all_time}")], "{}", a.text);
-    // Only main holds positions: they need no account named.
-    assert_eq!(lines[9], "Open positions:");
-    assert!(lines[10].starts_with("BTC short -$"), "{}", a.text);
+    assert_eq!((w.day, w.month, w.all_time, w.value_change), (None, None, Some(newest - first), true));
+
+    // With no position and no 24h figure it is idle, and left out.
+    let a = pnl::run(&m, &paths, NOW).await.unwrap().expect("due").alert;
+    let lines: Vec<&str> = a.text.lines().collect();
+    assert_eq!(&lines[..5], ["PnL summary, 14:00", "24h 30D All", "main -$8,027 +$72.5k +$4.4M", "Open positions:", "main"], "{}", a.text);
+    assert!(!a.text.contains("owner_s3") && !a.text.contains("Value change"), "{}", a.text);
+    assert!(lines[5].starts_with(" BTC S -$"), "{}", a.text);
+    assert_rows_fit(a.html.as_deref().expect("sent as HTML"));
+}
+
+/// Every table row of a sent summary fits a phone's line.
+fn assert_rows_fit(html: &str) {
+    for row in html.lines().filter_map(|l| l.split("<code>").nth(1)?.split("</code>").next()) {
+        assert!(row.chars().count() <= pnl::WIDTH, "{row:?} is longer than {} in {html}", pnl::WIDTH);
+    }
 }
 
 #[tokio::test]
