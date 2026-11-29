@@ -21,3 +21,4 @@ pub mod source;
 pub mod message;
 pub mod state;
 pub mod stream;
+pub mod watched;

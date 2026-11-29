@@ -231,23 +231,22 @@ async fn a_move_percentage_out_of_range_is_422_naming_it() {
 }
 
 #[tokio::test]
-async fn the_watchlist_and_market_update_switch_are_written_and_read_back() {
+async fn the_market_update_switch_is_written_back_and_a_watchlist_is_accepted_and_ignored() {
+    // `dynamic-watchlist-on-bus`: the watchlist is the shared one galata-markets
+    // serves. An older galata-desk still writes one here: it is accepted, and
+    // nothing of it is kept or read back.
     let api = Api::with_config(1);
     let (_, _, before) = api.get("/config").await;
-    assert_eq!((before["market_update"].clone(), before["watchlist"].clone()), (json!(true), json!([])));
+    assert_eq!(before["market_update"], json!(true));
+    assert!(before.get("watchlist").is_none(), "{before}");
     let mut doc = config();
     doc["market_update"] = json!(false);
     doc["watchlist"] = json!(["BTC", "xyz:NVDA"]);
-    let (status, _, _) = api.put(Some("\"1\""), doc.clone()).await;
+    let (status, _, _) = api.put(Some("\"1\""), doc).await;
     assert_eq!(status, StatusCode::OK);
     let (_, _, read) = api.get("/config").await;
-    assert_eq!((read["market_update"].clone(), read["watchlist"].clone()), (json!(false), json!(["BTC", "xyz:NVDA"])));
-
-    doc["watchlist"] = json!(["BTC", 7]);
-    let (status, _, body) = api.put(Some("\"2\""), doc).await;
-    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(body["problems"][0].as_str().unwrap().starts_with("`watchlist[1]`"));
-    assert_eq!(api.get("/config").await.2["version"], 2);
+    assert_eq!(read["market_update"], json!(false));
+    assert!(read.get("watchlist").is_none(), "{read}");
 }
 
 fn fired_at_0312(api: &Api, generation: u64) {

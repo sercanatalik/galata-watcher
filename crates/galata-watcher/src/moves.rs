@@ -67,13 +67,13 @@ impl Move {
 /// keep. Pins only markets in the watchlist; a watched market left unquoted,
 /// or quoted at no price, keeps its pin. With move alerts off or nothing
 /// watched, nothing is moved and no pin is kept.
-pub fn judge(config: &Config, held: &Pins, quotes: &HashMap<String, Quote>, now_ms: u64) -> (Vec<Move>, Pins) {
+pub fn judge(config: &Config, watchlist: &[String], held: &Pins, quotes: &HashMap<String, Quote>, now_ms: u64) -> (Vec<Move>, Pins) {
     let mut next = Pins::default();
     let mut moves = Vec::new();
     if !config.move_alerts {
         return (moves, next);
     }
-    for market in &config.watchlist {
+    for market in watchlist {
         let pin = held.pins.get(market);
         let Some(last) = quotes.get(market).map(|q| q.last).filter(|p| *p > Decimal::ZERO) else {
             if let Some(pin) = pin {
@@ -171,12 +171,13 @@ pub struct Outcome {
 pub async fn run(galata: &check::Markets, paths: &Paths, now_ms: u64) -> Result<Outcome, CheckError> {
     let config = check::load_config(paths)?;
     let held: Pins = files::read_json(&paths.moves())?.unwrap_or_default();
-    let quotes = if config.move_alerts && !config.watchlist.is_empty() {
-        markets::quotes(&galata.client()?, &config.watchlist, false, now_ms).await?
+    let watchlist = if config.move_alerts { crate::watched::read(galata, paths).await? } else { Vec::new() };
+    let quotes = if !watchlist.is_empty() {
+        markets::quotes(&galata.client()?, &watchlist, false, now_ms).await?
     } else {
         HashMap::new()
     };
-    let (moves, pins) = judge(&config, &held, &quotes, now_ms);
+    let (moves, pins) = judge(&config, &watchlist, &held, &quotes, now_ms);
     Ok(Outcome {
         alert: (!moves.is_empty()).then(|| alert(&moves, now_ms)),
         changed: pins != held,
@@ -213,6 +214,11 @@ mod tests {
         config::check(&doc).unwrap().config
     }
 
+    /// The shared watchlist, as a check reads it.
+    fn list(markets: &[&str]) -> Vec<String> {
+        markets.iter().map(|m| m.to_string()).collect()
+    }
+
     fn d(s: &str) -> Decimal {
         s.parse().unwrap()
     }
@@ -235,37 +241,37 @@ mod tests {
 
     #[test]
     fn a_market_is_pinned_silently_on_its_first_reading() {
-        let c = cfg(&["SOL"], json!({}));
-        let (moves, pins) = judge(&c, &Pins::default(), &quotes(&[("SOL", "182.40")]), 7);
+        let (c, w) = (cfg(&["SOL"], json!({})), list(&["SOL"]));
+        let (moves, pins) = judge(&c, &w, &Pins::default(), &quotes(&[("SOL", "182.40")]), 7);
         assert!(moves.is_empty());
         assert_eq!(pins.pins["SOL"], Pin { price: d("182.40"), at_ms: 7 });
     }
 
     #[test]
     fn a_rise_and_a_fall_past_the_step_are_alerted_and_re_pinned() {
-        let c = cfg(&["ETH", "BTC"], json!({}));
+        let (c, w) = (cfg(&["ETH", "BTC"], json!({})), list(&["ETH", "BTC"]));
         let held = pinned(&[("ETH", "3368.7"), ("BTC", "61000")]);
-        let (moves, pins) = judge(&c, &held, &quotes(&[("ETH", "3412.5"), ("BTC", "60350")]), 1);
+        let (moves, pins) = judge(&c, &w, &held, &quotes(&[("ETH", "3412.5"), ("BTC", "60350")]), 1);
         assert_eq!(text_of(&moves), "ETH up 1.3% to 3,412.5 (pinned 3,368.7)\nBTC down 1.1% to 60,350 (pinned 61,000)");
         assert_eq!((pin_of(&pins, "ETH").unwrap(), pin_of(&pins, "BTC").unwrap()), ("3412.5".into(), "60350".into()));
     }
 
     #[test]
     fn inside_the_step_nothing_is_sent_and_the_pin_stays() {
-        let c = cfg(&["BTC"], json!({}));
+        let (c, w) = (cfg(&["BTC"], json!({})), list(&["BTC"]));
         let held = pinned(&[("BTC", "61000")]);
-        let (moves, pins) = judge(&c, &held, &quotes(&[("BTC", "61500")]), 1);
+        let (moves, pins) = judge(&c, &w, &held, &quotes(&[("BTC", "61500")]), 1);
         assert!(moves.is_empty());
         assert_eq!(pins, held, "the pin keeps its price and time");
     }
 
     #[test]
     fn a_steady_trend_is_told_step_by_step_and_a_move_back_too() {
-        let c = cfg(&["ETH"], json!({}));
+        let (c, w) = (cfg(&["ETH"], json!({})), list(&["ETH"]));
         let mut pins = pinned(&[("ETH", "3000")]);
         let mut alerted = Vec::new();
         for price in ["3031", "3050", "3062", "2999"] {
-            let (moves, next) = judge(&c, &pins, &quotes(&[("ETH", price)]), 1);
+            let (moves, next) = judge(&c, &w, &pins, &quotes(&[("ETH", price)]), 1);
             alerted.extend(moves.iter().map(|m| text_of(std::slice::from_ref(m))));
             pins = next;
         }
@@ -281,42 +287,42 @@ mod tests {
 
     #[test]
     fn a_jump_is_one_move_of_its_whole_size() {
-        let c = cfg(&["SOL"], json!({}));
-        let (moves, pins) = judge(&c, &pinned(&[("SOL", "180")]), &quotes(&[("SOL", "184.86")]), 1);
+        let (c, w) = (cfg(&["SOL"], json!({})), list(&["SOL"]));
+        let (moves, pins) = judge(&c, &w, &pinned(&[("SOL", "180")]), &quotes(&[("SOL", "184.86")]), 1);
         assert_eq!(text_of(&moves), "SOL up 2.7% to 184.86 (pinned 180)");
         assert_eq!(pin_of(&pins, "SOL").as_deref(), Some("184.86"));
     }
 
     #[test]
     fn a_wider_step_holds_a_smaller_move() {
-        let c = cfg(&["ETH"], json!({"move_pct": "2"}));
-        let (moves, _) = judge(&c, &pinned(&[("ETH", "3000")]), &quotes(&[("ETH", "3045")]), 1);
+        let (c, w) = (cfg(&["ETH"], json!({"move_pct": "2"})), list(&["ETH"]));
+        let (moves, _) = judge(&c, &w, &pinned(&[("ETH", "3000")]), &quotes(&[("ETH", "3045")]), 1);
         assert!(moves.is_empty());
     }
 
     #[test]
     fn a_market_leaving_the_watchlist_loses_its_pin() {
         let held = pinned(&[("ETH", "3000"), ("BTC", "61000")]);
-        let (_, pins) = judge(&cfg(&["BTC"], json!({})), &held, &quotes(&[("BTC", "61000")]), 1);
+        let (_, pins) = judge(&cfg(&["BTC"], json!({})), &list(&["BTC"]), &held, &quotes(&[("BTC", "61000")]), 1);
         assert_eq!(pin_of(&pins, "ETH"), None);
-        let (moves, pins) = judge(&cfg(&["BTC", "ETH"], json!({})), &pins, &quotes(&[("BTC", "61000"), ("ETH", "3400")]), 2);
+        let (moves, pins) = judge(&cfg(&["BTC", "ETH"], json!({})), &list(&["BTC", "ETH"]), &pins, &quotes(&[("BTC", "61000"), ("ETH", "3400")]), 2);
         assert!(moves.is_empty(), "added back: pinned afresh");
         assert_eq!(pin_of(&pins, "ETH").as_deref(), Some("3400"));
     }
 
     #[test]
     fn a_watched_market_left_unquoted_or_at_no_price_keeps_its_pin() {
-        let c = cfg(&["BTC", "ETH", "NEW"], json!({}));
+        let (c, w) = (cfg(&["BTC", "ETH", "NEW"], json!({})), list(&["BTC", "ETH", "NEW"]));
         let held = pinned(&[("BTC", "61000"), ("ETH", "3000")]);
-        let (moves, pins) = judge(&c, &held, &quotes(&[("ETH", "0")]), 1);
+        let (moves, pins) = judge(&c, &w, &held, &quotes(&[("ETH", "0")]), 1);
         assert!(moves.is_empty());
         assert_eq!(pins, held, "BTC unquoted, ETH at zero, NEW never pinned");
     }
 
     #[test]
     fn switched_off_nothing_is_moved_and_no_pin_kept() {
-        let c = cfg(&["BTC"], json!({"move_alerts": false}));
-        let (moves, pins) = judge(&c, &pinned(&[("BTC", "60000")]), &quotes(&[("BTC", "70000")]), 1);
+        let (c, w) = (cfg(&["BTC"], json!({"move_alerts": false})), list(&["BTC"]));
+        let (moves, pins) = judge(&c, &w, &pinned(&[("BTC", "60000")]), &quotes(&[("BTC", "70000")]), 1);
         assert!(moves.is_empty() && pins.pins.is_empty());
     }
 

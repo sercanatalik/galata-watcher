@@ -38,8 +38,18 @@ pub struct Outcome {
 
 /// The slot an update is due for at `now_ms`, if one is due. None while the
 /// update is switched off or no market is watched.
-pub fn due(config: &Config, sent: &Sent, now_ms: u64) -> Option<Slot> {
-    if !config.market_update || config.watchlist.is_empty() {
+pub fn due(config: &Config, watchlist: &[String], sent: &Sent, now_ms: u64) -> Option<Slot> {
+    if watchlist.is_empty() {
+        return None;
+    }
+    slot(config, sent, now_ms)
+}
+
+/// The slot due at `now_ms` while the update is switched on, whatever is
+/// watched: asked before the watchlist is read, so a quiet hour asks
+/// galata-markets nothing.
+fn slot(config: &Config, sent: &Sent, now_ms: u64) -> Option<Slot> {
+    if !config.market_update {
         return None;
     }
     slot_due(&config.digest.zone, EVERY_MIN, sent, now_ms)
@@ -113,11 +123,15 @@ pub fn text(time: &str, markets: &[String], quotes: &HashMap<String, Quote>) -> 
 pub async fn run(galata: &check::Markets, paths: &Paths, now_ms: u64) -> Result<Option<Outcome>, CheckError> {
     let config = check::load_config(paths)?;
     let sent: Sent = files::read_json(&paths.markets())?.unwrap_or_default();
-    let Some(slot) = due(&config, &sent, now_ms) else {
+    if slot(&config, &sent, now_ms).is_none() {
+        return Ok(None);
+    }
+    let watchlist = crate::watched::read(galata, paths).await?;
+    let Some(slot) = due(&config, &watchlist, &sent, now_ms) else {
         return Ok(None);
     };
-    let quotes = quotes(&galata.client()?, &config.watchlist, true, now_ms).await?;
-    let body = message(&slot.time, &config.watchlist, &quotes);
+    let quotes = quotes(&galata.client()?, &watchlist, true, now_ms).await?;
+    let body = message(&slot.time, &watchlist, &quotes);
     Ok(Some(Outcome {
         alert: Alert {
             id: format!("markets-{}", slot.id),
@@ -164,12 +178,17 @@ mod tests {
         .config
     }
 
+    /// The shared watchlist, as a check would read it.
+    fn btc() -> Vec<String> {
+        vec!["BTC".to_string()]
+    }
+
     fn ms(rfc3339: &str) -> u64 {
         rfc3339.parse::<Timestamp>().unwrap().as_millisecond() as u64
     }
 
     fn due_id(c: &Config, sent: &Sent, at: &str) -> Option<String> {
-        due(c, sent, ms(at)).map(|s| s.id)
+        due(c, &btc(), sent, ms(at)).map(|s| s.id)
     }
 
     fn d(s: &str) -> Decimal {
@@ -201,7 +220,7 @@ mod tests {
         }
         assert_eq!(due_id(&c, &none, "2026-11-21T01:00:05Z"), None, "01:00 is quiet");
         assert_eq!(due_id(&c, &none, "2026-11-21T04:15:05Z"), None, "04:15 is quiet");
-        assert_eq!(due(&c, &none, ms("2026-11-20T14:47:00Z")).unwrap().time, "14:45");
+        assert_eq!(due(&c, &btc(), &none, ms("2026-11-20T14:47:00Z")).unwrap().time, "14:45");
     }
 
     #[test]
@@ -220,10 +239,10 @@ mod tests {
     fn nothing_is_due_switched_off_or_with_nothing_watched() {
         let at = ms("2026-11-20T14:15:05Z");
         let mut c = cfg(&["BTC"]);
-        assert!(due(&c, &Sent::default(), at).is_some());
+        assert!(due(&c, &btc(), &Sent::default(), at).is_some());
         c.market_update = false;
-        assert!(due(&c, &Sent::default(), at).is_none());
-        assert!(due(&cfg(&[]), &Sent::default(), at).is_none());
+        assert!(due(&c, &btc(), &Sent::default(), at).is_none());
+        assert!(due(&cfg(&[]), &[], &Sent::default(), at).is_none());
     }
 
     #[test]

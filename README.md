@@ -15,7 +15,7 @@ It sends a message when:
 - a position, or a Derive subaccount's margin, comes within a set distance
   of liquidation;
 - a price crosses a level you set;
-- a market on galata-desk's watchlist moves 1% (or a step you set) from where it was last pinned.
+- a market on the shared watchlist moves 1% (or a step you set) from where it was last pinned.
 
 It also sends a daily digest, every half hour through the day a PnL
 summary that ends with the account's last three trades, and every quarter
@@ -39,8 +39,8 @@ Part of the Galata trading framework.
 [galata-desk](https://github.com/sercanatalik/galata-desk), the desktop app,
 connects to this watcher's API: it chooses the accounts watched, draws the
 call levels on its charts, edits the levels, stop alerts and
-near-liquidation distance, and keeps the watcher's watchlist equal to its
-own. Anything that
+near-liquidation distance. The watchlist is not the watcher's: it is the
+shared one galata-markets serves, which galata-desk changes. Anything that
 can make an HTTP request can do the same.
 
 ## Quick start (Mac)
@@ -133,16 +133,20 @@ minutes:
 galata-watcher-poll --data var/data --pnl   # exit 3: no slot due
 ```
 
-**The market update** lists each market in the configuration's `watchlist`
+**The market update** lists each Hyperliquid perpetual on the shared
+watchlist — read from galata-markets' `/v1/watchlist` at each update, the one
+list galata-desk and capture follow too —
 with its last price (the mid, or the mark where there is no mid) and its
 change over 24 hours, at :00, :15, :30 and :45, with the PnL summary's quiet
 hours, grace and once-per-slot record (`markets.json`). It asks galata-markets
 for market prices only: each market's price now, and its close a day ago from
 the tape.
 
-**Move alerts** read each watched market's price every five minutes, day and
-night, in one question to galata-markets, and ask nothing while the
-watchlist is empty. A market galata-markets does not serve is skipped. Each market
+**Move alerts** read the shared watchlist and then each of its Hyperliquid
+perpetuals' prices every five minutes, day and night, in one question to
+galata-markets, and ask no price while the watchlist holds none. Options on
+the watchlist are not checked for moves. When the watchlist cannot be read,
+the last one read (`watchlist.json`) is checked, and every pin is kept. A market galata-markets does not serve is skipped. Each market
 has a pin in `moves.json`: its first reading pins it silently, and a reading
 `move_pct` or more from the pin is alerted and pins the market again at that
 price. The pins are the only record, so a run repeated at once finds nothing,
@@ -211,8 +215,9 @@ refuse, such as one saved before accounts were named by alias.
 **The configuration.** `version` and each level's `generation` are set by
 the API, and a writer's values for them are ignored. Leaving out
 `accounts`, `near_liquidation_pct` (2 to 50, default 15), `network`,
-`digest`, `stop_alerts`, `pnl_summary`, `market_update`, `watchlist` or
-`levels` gives the default. `markets_url` is required for anything but the
+`digest`, `stop_alerts`, `pnl_summary`, `market_update` or `levels` gives
+the default. A `watchlist` an older galata-desk still writes is accepted and
+ignored. `markets_url` is required for anything but the
 first write. Liquidation and
 near-liquidation alerts have no off switch, and a field that tries to add
 one is refused.
@@ -227,7 +232,6 @@ one is refused.
   "stop_alerts": true,
   "pnl_summary": true,
   "market_update": true,
-  "watchlist": ["BTC", "xyz:NVDA"],
   "markets_url": "http://100.64.0.7:8780",
   "levels": [
     { "id": "btc-support", "market": "BTC", "price": "58000", "direction": "below", "note": "weekly support" },
@@ -265,14 +269,15 @@ sends one alert, with its size and average price.
 off; it is on when left out. While it is off no summary is sent, and a slot
 that passed while it was off is not sent later.
 
-**Market update.** `watchlist` names the markets the quarter-hourly market
-update lists, in order, at most 40: `BTC`, or `dex:TICKER` on a builder dex.
-galata-desk writes its own watchlist here whenever it changes. `market_update`
-switches the update on or off; it is on when left out, and nothing is sent
-while the watchlist is empty.
+**Market update.** The markets the quarter-hourly update lists are the
+shared watchlist's Hyperliquid perpetuals, in its order, read from
+galata-markets (`dynamic-watchlist-on-bus`): add or remove them in galata-desk,
+or through galata-markets' `/v1/watchlist`. `market_update` switches the
+update on or off; it is on when left out, and nothing is sent while the
+watchlist holds none.
 
 **Move alerts.** `move_alerts` switches move alerts on or off for every
-market in the `watchlist`; it is on when left out. `move_pct` is the step,
+perpetual on the shared watchlist; it is on when left out. `move_pct` is the step,
 in percent of a market's pinned price: from 0.5 to 10, 1 when left out.
 
 **galata-markets.** `markets_url` is galata-markets' address on the tailnet,

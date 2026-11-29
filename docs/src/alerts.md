@@ -131,8 +131,9 @@ twice, even across a restart. `pnl_summary: false` turns it off.
 
 Every quarter of an hour in the digest's time zone, except from 01:00 to
 04:30: each market on the watchlist with its last price and its change over
-24 hours, in the watchlist's order. The watchlist is the configuration's
-`watchlist`, which galata-desk keeps equal to its own.
+24 hours, in the watchlist's order. The watchlist is the shared one,
+galata-markets' `/v1/watchlist`, which galata-desk and capture follow too; its
+Hyperliquid perpetuals are listed, and its options are not.
 
 ```text
 📈 Markets, 14:15

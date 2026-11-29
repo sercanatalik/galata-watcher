@@ -61,6 +61,47 @@ struct PricesAnswer {
     prices: BTreeMap<String, Price>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+struct WatchlistAnswer {
+    #[serde(default)]
+    entries: Vec<WatchlistRow>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct WatchlistRow {
+    venue: String,
+    #[serde(default)]
+    dex: Option<String>,
+    ticker: String,
+    kind: String,
+}
+
+/// **The shared watchlist's markets** (`price-move-alerts`), in its order, as
+/// the watcher names them: Hyperliquid's perpetuals, `BTC` or `xyz:NVDA`.
+/// Options are not checked for moves, and another venue's markets wait for
+/// its prices.
+pub async fn watchlist(client: &Client) -> Result<Vec<String>, ClientError> {
+    let answer: WatchlistAnswer = client.get_json("/v1/watchlist", &[]).await?;
+    Ok(markets_of(&answer.entries))
+}
+
+fn markets_of(rows: &[WatchlistRow]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for row in rows {
+        if row.venue != MARKETS_VENUE || row.kind != "perpetual" {
+            continue;
+        }
+        let market = match &row.dex {
+            Some(dex) => format!("{dex}:{}", row.ticker),
+            None => row.ticker.clone(),
+        };
+        if !out.contains(&market) {
+            out.push(market);
+        }
+    }
+    out
+}
+
 /// Each of `markets`' prices, by the market as the watcher names it. A market
 /// galata-markets holds nothing of is left out. Asks nothing for no markets.
 pub async fn prices(client: &Client, markets: &[String], since_ms: Option<u64>) -> Result<BTreeMap<String, Price>, ClientError> {

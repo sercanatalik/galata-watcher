@@ -179,20 +179,22 @@ async fn markets_for_an_update() -> (Shared, String) {
         h.prices.insert("BTC".into(), json!({"price": seen("64798.5", now_ms())}));
         let day_ago = now_ms() - 24 * 60 * 60 * 1000;
         h.candles.insert("BTC".into(), vec![json!({"start_micros": (day_ago - 30_000) * 1_000, "close": "64609.0"})]);
+        h.watch(&["BTC"]);
     }
     (held, url)
 }
 
-fn update(zone: &str, watchlist: Value) -> Value {
-    json!({"digest": {"time": "07:00", "zone": zone}, "watchlist": watchlist})
+fn update(zone: &str) -> Value {
+    json!({"digest": {"time": "07:00", "zone": zone}})
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_market_update_in_quiet_hours_or_with_nothing_watched_exits_3() {
-    let (_held, url) = markets_for_an_update().await;
-    let quiet = data(&url, update(&zone_at(2), json!(["BTC"])));
+    let (held, url) = markets_for_an_update().await;
+    let quiet = data(&url, update(&zone_at(2)));
     assert_eq!(poll(&quiet, &["--markets"]), (3, String::new()));
-    let unwatched = data(&url, update(&zone_at(12), json!([])));
+    held.lock().unwrap().watch(&[]);
+    let unwatched = data(&url, update(&zone_at(12)));
     assert_eq!(poll(&unwatched, &["--markets"]), (3, String::new()));
 }
 
@@ -202,7 +204,7 @@ async fn a_market_update_in_quiet_hours_or_with_nothing_watched_exits_3() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_due_market_update_prints_one_alert_and_exits_0_then_3() {
     let (_held, url) = markets_for_an_update().await;
-    let dir = data(&url, update(&zone_at(12), json!(["BTC"])));
+    let dir = data(&url, update(&zone_at(12)));
     let in_grace = now_ms() / 60_000 % 15 < 9;
     let (code, out) = poll(&dir, &["--markets"]);
     if !in_grace {
@@ -221,7 +223,8 @@ async fn a_due_market_update_prints_one_alert_and_exits_0_then_3() {
 async fn moves_pin_first_then_a_move_prints_one_alert_and_exits_0_then_3() {
     let (held, url) = markets().await;
     held.lock().unwrap().prices.insert("BTC".into(), json!({"price": seen("60000", now_ms())}));
-    let dir = data(&url, json!({"watchlist": ["BTC"]}));
+    held.lock().unwrap().watch(&["BTC"]);
+    let dir = data(&url, json!({}));
 
     assert_eq!(poll(&dir, &["--moves"]), (3, String::new()), "pinned silently");
     assert!(dir.path().join("moves.json").exists());
@@ -239,10 +242,15 @@ async fn moves_pin_first_then_a_move_prints_one_alert_and_exits_0_then_3() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn moves_with_galata_markets_down_exit_1_and_save_nothing() {
     let (held, url) = markets().await;
+    held.lock().unwrap().prices.insert("BTC".into(), json!({"price": seen("60000", now_ms())}));
+    held.lock().unwrap().watch(&["BTC"]);
+    let dir = data(&url, json!({}));
+    assert_eq!(poll(&dir, &["--moves"]).0, 3, "BTC pinned, and the watchlist kept");
+    let pins = std::fs::read(dir.path().join("moves.json")).unwrap();
+    // Down: the kept watchlist is checked, its prices fail, and the pins stay.
     held.lock().unwrap().down = true;
-    let dir = data(&url, json!({"watchlist": ["BTC"]}));
     assert_eq!(poll(&dir, &["--moves"]).0, 1);
-    assert!(!dir.path().join("moves.json").exists());
+    assert_eq!(std::fs::read(dir.path().join("moves.json")).unwrap(), pins);
 }
 
 /// galata-markets' `/v1/health` on a free port, answering every GET with

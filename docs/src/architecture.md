@@ -59,16 +59,20 @@ minutes:
 galata-watcher-poll --data var/data --pnl   # exit 3: no slot due
 ```
 
-**The market update** lists each market in the configuration's `watchlist`
+**The market update** lists each Hyperliquid perpetual on the shared
+watchlist — read from galata-markets' `/v1/watchlist` at each update, the one
+list galata-desk and capture follow too —
 with its last price (the mid, or the mark where there is no mid) and its
 change over 24 hours, at :00, :15, :30 and :45, with the PnL summary's quiet
 hours, grace and once-per-slot record (`markets.json`). It asks galata-markets
 for market prices only: each market's price now, and its close a day ago from
 the tape.
 
-**Move alerts** read each watched market's price every five minutes, day and
-night, in one question to galata-markets, and ask nothing while the
-watchlist is empty. A market galata-markets does not serve is skipped. Each market
+**Move alerts** read the shared watchlist and then each of its Hyperliquid
+perpetuals' prices every five minutes, day and night, in one question to
+galata-markets, and ask no price while the watchlist holds none. Options on
+the watchlist are not checked for moves. When the watchlist cannot be read,
+the last one read (`watchlist.json`) is checked, and every pin is kept. A market galata-markets does not serve is skipped. Each market
 has a pin in `moves.json`: its first reading pins it silently, and a reading
 `move_pct` or more from the pin is alerted and pins the market again at that
 price. The pins are the only record, so a run repeated at once finds nothing,

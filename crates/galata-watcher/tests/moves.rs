@@ -27,7 +27,12 @@ impl Venue {
         let url = support::serve(held.clone()).await;
         let v = Venue { held, url };
         v.set(prices);
+        v.watch(&["BTC", "ETH", "xyz:NVDA"]);
         v
+    }
+    /// The shared watchlist galata-markets serves.
+    fn watch(&self, markets: &[&str]) {
+        self.held.lock().unwrap().watch(markets);
     }
     /// Prices by market as the watchlist names it.
     fn set(&self, prices: &[(&str, &str)]) {
@@ -53,7 +58,7 @@ impl Venue {
 }
 
 fn write_config(paths: &Paths, url: &str, extra: Value) {
-    let mut config = json!({"telegram_chat": "1", "markets_url": url, "watchlist": ["BTC", "ETH", "xyz:NVDA"]});
+    let mut config = json!({"telegram_chat": "1", "markets_url": url});
     for (k, v) in extra.as_object().unwrap() {
         config[k] = v.clone();
     }
@@ -75,8 +80,9 @@ async fn the_first_run_pins_then_a_move_is_alerted_once() {
     assert_eq!(pins(&paths).unwrap().pins.len(), 3);
     {
         let h = venue.held.lock().unwrap();
-        assert_eq!(h.asked.len(), 1, "one question for every market: {:?}", h.asked);
-        assert!(h.asked[0].starts_with("/v1/prices?venue=hyperliquid&tickers=BTC%2CETH%2CNVDA"), "{}", h.asked[0]);
+        assert_eq!(h.asked.len(), 2, "the watchlist, then one question for every market: {:?}", h.asked);
+        assert!(h.asked[0].starts_with("/v1/watchlist"), "{}", h.asked[0]);
+        assert!(h.asked[1].starts_with("/v1/prices?venue=hyperliquid&tickers=BTC%2CETH%2CNVDA"), "{}", h.asked[1]);
     }
 
     venue.set(&[("BTC", "61500"), ("ETH", "3040"), ("xyz:NVDA", "160")]);
@@ -114,7 +120,8 @@ async fn a_failure_before_the_pins_are_saved_alerts_the_move_again() {
 #[tokio::test]
 async fn pins_survive_a_restart_and_a_move_made_meanwhile_is_alerted() {
     let venue = Venue::with(&[("BTC", "60000")]).await;
-    let (_d, paths, m) = venue.data(json!({"watchlist": ["BTC"]}));
+    venue.watch(&["BTC"]);
+    let (_d, paths, m) = venue.data(json!({}));
     moves::commit(&paths, &moves::run(&m, &paths, NOW).await.unwrap()).unwrap();
     venue.set(&[("BTC", "61800")]);
     let after_an_hour = moves::run(&m, &paths, NOW + 12 * STEP).await.unwrap();
@@ -143,18 +150,19 @@ async fn switched_off_or_with_nothing_watched_nothing_is_asked_and_pins_are_forg
     let on = moves::run(&m, &paths, NOW + 2 * STEP).await.unwrap();
     assert!(on.alert.is_none(), "switched back on: pinned afresh");
 
-    venue.down(true);
-    let asked = venue.asked();
-    let (_d, paths, m) = venue.data(json!({"watchlist": []}));
+    venue.watch(&[]);
+    let (_d, paths, m) = venue.data(json!({}));
     let idle = moves::run(&m, &paths, NOW).await.unwrap();
     assert!(idle.alert.is_none() && !idle.changed);
-    assert_eq!(venue.asked(), asked, "an empty watchlist: no request to galata-markets");
+    let h = venue.held.lock().unwrap();
+    assert!(h.asked.last().unwrap().starts_with("/v1/watchlist"), "an empty watchlist: the list is read, and no price asked: {:?}", h.asked);
 }
 
 #[tokio::test]
 async fn a_delisted_market_is_skipped_and_the_others_are_still_checked() {
     let venue = Venue::with(&[("BTC", "61000")]).await;
-    let (_d, paths, m) = venue.data(json!({"watchlist": ["BTC", "GONE"]}));
+    venue.watch(&["BTC", "GONE"]);
+    let (_d, paths, m) = venue.data(json!({}));
     moves::commit(&paths, &moves::run(&m, &paths, NOW).await.unwrap()).unwrap();
     venue.set(&[("BTC", "62000")]);
     let out = moves::run(&m, &paths, NOW + STEP).await.unwrap();
@@ -167,6 +175,45 @@ async fn a_galata_markets_failure_saves_nothing() {
     let venue = Venue::with(&[]).await;
     venue.down(true);
     let (_d, paths, m) = venue.data(json!({}));
-    assert!(moves::run(&m, &paths, NOW).await.is_err());
+    // Never read: nothing to check, nothing asked of prices, nothing saved.
+    let out = moves::run(&m, &paths, NOW).await.unwrap();
+    assert!(out.alert.is_none() && !out.changed);
     assert!(pins(&paths).is_none());
+}
+
+#[tokio::test]
+async fn a_market_added_on_the_desk_is_pinned_at_the_next_check() {
+    let venue = Venue::with(&[("BTC", "61000"), ("SOL", "182.40")]).await;
+    venue.watch(&["BTC"]);
+    let (_d, paths, m) = venue.data(json!({}));
+    moves::commit(&paths, &moves::run(&m, &paths, NOW).await.unwrap()).unwrap();
+    venue.watch(&["BTC", "SOL"]);
+    let next = moves::run(&m, &paths, NOW + STEP).await.unwrap();
+    assert!(next.alert.is_none(), "pinned silently");
+    assert_eq!(next.pins.pins["SOL"].price.to_string(), "182.40");
+}
+
+#[tokio::test]
+async fn when_the_watchlist_cannot_be_read_the_last_one_read_is_checked_and_pins_kept() {
+    let venue = Venue::with(&[("BTC", "61000"), ("ETH", "3000"), ("xyz:NVDA", "157.63")]).await;
+    let (_d, paths, m) = venue.data(json!({}));
+    moves::commit(&paths, &moves::run(&m, &paths, NOW).await.unwrap()).unwrap();
+    // The list is unreadable, the prices are not.
+    venue.held.lock().unwrap().watchlist = vec![json!("not a row")];
+    venue.set(&[("ETH", "3040")]);
+    let out = moves::run(&m, &paths, NOW + STEP).await.unwrap();
+    assert_eq!(out.alert.unwrap().text, "ETH up 1.3% to 3,040 (pinned 3,000)");
+    assert_eq!(out.pins.pins.len(), 3, "every pin kept");
+}
+
+#[tokio::test]
+async fn an_option_in_the_watchlist_is_not_checked_for_moves() {
+    let venue = Venue::with(&[("BTC", "61000")]).await;
+    venue.watch(&["BTC"]);
+    venue.held.lock().unwrap().watchlist.push(json!({"venue": "derive-xyz", "ticker": "BTC-20261225-60000-P", "kind": "option", "pinned": false}));
+    let (_d, paths, m) = venue.data(json!({}));
+    moves::run(&m, &paths, NOW).await.unwrap();
+    let h = venue.held.lock().unwrap();
+    let prices = h.asked.iter().find(|a| a.starts_with("/v1/prices")).unwrap();
+    assert!(prices.contains("tickers=BTC&") || prices.ends_with("tickers=BTC"), "{prices}");
 }

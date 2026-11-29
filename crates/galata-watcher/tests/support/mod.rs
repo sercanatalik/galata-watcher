@@ -40,6 +40,8 @@ pub struct Held {
     /// ticker → bars, each with `start_micros`, `close` and, but for a
     /// minute bar, `period`.
     pub candles: BTreeMap<String, Vec<Value>>,
+    /// The shared watchlist's rows, as `/v1/watchlist` gives them.
+    pub watchlist: Vec<Value>,
     pub down: bool,
     pub asked: Vec<String>,
 }
@@ -73,6 +75,18 @@ impl Held {
         self.history.entry(format!("{venue}/{alias}/{kind}")).or_default().extend(rows);
     }
 
+    /// The shared watchlist: Hyperliquid perpetuals by the watcher's names,
+    /// `BTC` or `xyz:NVDA`.
+    pub fn watch(&mut self, markets: &[&str]) {
+        self.watchlist = markets
+            .iter()
+            .map(|m| {
+                let (dex, ticker) = m.split_once(':').map_or((None, *m), |(d, t)| (Some(d), t));
+                json!({"venue": "hyperliquid", "dex": dex, "ticker": ticker, "kind": "perpetual", "pinned": false})
+            })
+            .collect();
+    }
+
     /// How many requests went to a path starting `prefix`.
     pub fn asked_of(&self, prefix: &str) -> usize {
         self.asked.iter().filter(|a| a.starts_with(prefix)).count()
@@ -94,7 +108,15 @@ fn inside(row: &Value, field: &str, query: &[(String, String)]) -> bool {
 pub async fn serve(held: Shared) -> String {
     let log = held.clone();
     let (a, n, h, p, c) = (held.clone(), held.clone(), held.clone(), held.clone(), held.clone());
+    let w = held.clone();
     let app = Router::new()
+        .route(
+            "/v1/watchlist",
+            get(move || {
+                let held = w.clone();
+                async move { axum::Json(json!({"entries": held.lock().unwrap().watchlist.clone()})) }
+            }),
+        )
         .route(
             "/v1/accounts",
             get(move || {

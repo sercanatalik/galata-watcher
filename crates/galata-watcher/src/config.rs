@@ -23,8 +23,6 @@ pub const MOVE_MIN: Decimal = Decimal::from_parts(5, 0, 0, false, 1);
 pub const MOVE_MAX: Decimal = Decimal::from_parts(10, 0, 0, false, 0);
 pub const MOVE_DEFAULT: Decimal = Decimal::from_parts(1, 0, 0, false, 0);
 
-/// The most markets the watchlist holds: galata-desk's own limit.
-pub const WATCHLIST_MAX: usize = 40;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
@@ -114,13 +112,12 @@ pub struct Config {
     #[serde(default = "on")]
     pub pnl_summary: bool,
     /// The quarter-hourly market update. On unless set to `false`; nothing
-    /// is sent while the watchlist is empty.
+    /// is sent while the watchlist is empty. **The watchlist is the shared
+    /// one**, read from galata-markets (`dynamic-watchlist-on-bus`); a
+    /// `watchlist` an older galata-desk still writes here is accepted and
+    /// ignored.
     #[serde(default = "on")]
     pub market_update: bool,
-    /// The markets the market update lists, in order: `BTC`, `xyz:NVDA`.
-    /// galata-desk writes its own watchlist here.
-    #[serde(default)]
-    pub watchlist: Vec<String>,
     /// Alerts when a watched market moves `move_pct` from its pinned price.
     /// On unless set to `false`.
     #[serde(default = "on")]
@@ -187,6 +184,7 @@ const TOP_KEYS: &[&str] = &[
     "stop_alerts",
     "pnl_summary",
     "market_update",
+    // Accepted and ignored: an older galata-desk writes its watchlist here.
     "watchlist",
     "move_alerts",
     "move_pct",
@@ -377,28 +375,6 @@ pub fn check(doc: &Value) -> Result<Checked, Vec<String>> {
         },
     };
 
-    let mut watchlist: Vec<String> = Vec::new();
-    match obj.get("watchlist") {
-        None | Some(Value::Null) => {}
-        Some(Value::Array(rows)) => {
-            for (i, row) in rows.iter().enumerate() {
-                match row.as_str().map(str::trim) {
-                    Some(m) if !m.is_empty() => {
-                        // A market named twice is listed once.
-                        if !watchlist.iter().any(|w| w == m) {
-                            watchlist.push(m.to_string());
-                        }
-                    }
-                    _ => problems.push(format!("`watchlist[{i}]`: must be a market's name, as `BTC` or `xyz:NVDA`")),
-                }
-            }
-            if watchlist.len() > WATCHLIST_MAX {
-                problems.push(format!("`watchlist`: at most {WATCHLIST_MAX} markets"));
-            }
-        }
-        Some(_) => problems.push("`watchlist`: must be a list of market names".into()),
-    }
-
     let mut levels = Vec::new();
     let mut stated = BTreeMap::new();
     match obj.get("levels") {
@@ -430,7 +406,6 @@ pub fn check(doc: &Value) -> Result<Checked, Vec<String>> {
                 stop_alerts,
                 pnl_summary,
                 market_update,
-                watchlist,
                 move_alerts,
                 move_pct,
                 levels,
@@ -771,41 +746,31 @@ mod tests {
     }
 
     #[test]
-    fn the_market_update_is_a_switch_and_a_list_of_markets() {
+    fn the_market_update_is_a_switch_and_a_watchlist_written_here_is_ignored() {
         let doc = valid();
         let c = check(&doc).unwrap().config;
-        assert!(c.market_update && c.watchlist.is_empty(), "absent: on, and nothing to list");
+        assert!(c.market_update, "absent: on");
 
+        // An older galata-desk still writes its watchlist: accepted, ignored,
+        // and not in what is read back.
         let mut listed = doc.clone();
         listed["market_update"] = json!(false);
-        listed["watchlist"] = json!(["BTC", " xyz:NVDA ", "BTC"]);
+        listed["watchlist"] = json!(["BTC", "xyz:NVDA"]);
         let c = check(&listed).unwrap().config;
         assert!(!c.market_update);
-        assert_eq!(c.watchlist, ["BTC", "xyz:NVDA"], "trimmed, and a repeat listed once");
+        let read = serde_json::to_value(&c).unwrap();
+        assert!(read.get("watchlist").is_none(), "{read}");
 
         let mut bad = doc.clone();
         bad["market_update"] = json!("hourly");
-        bad["watchlist"] = json!(["BTC", "", 7]);
-        assert_eq!(
-            check(&bad).unwrap_err(),
-            [
-                "`market_update`: must be true or false",
-                "`watchlist[1]`: must be a market's name, as `BTC` or `xyz:NVDA`",
-                "`watchlist[2]`: must be a market's name, as `BTC` or `xyz:NVDA`",
-            ]
-        );
-        bad = doc.clone();
-        bad["watchlist"] = json!("BTC");
-        assert_eq!(check(&bad).unwrap_err(), ["`watchlist`: must be a list of market names"]);
-        bad["watchlist"] = json!((0..=WATCHLIST_MAX).map(|i| format!("M{i}")).collect::<Vec<_>>());
-        assert_eq!(check(&bad).unwrap_err(), ["`watchlist`: at most 40 markets"]);
+        assert_eq!(check(&bad).unwrap_err(), ["`market_update`: must be true or false"]);
 
-        // A config.json saved before either field existed.
+        // A config.json saved with a watchlist, by an earlier watcher.
         let mut earlier = serde_json::to_value(check(&doc).unwrap().config).unwrap();
         earlier.as_object_mut().unwrap().remove("market_update");
-        earlier.as_object_mut().unwrap().remove("watchlist");
+        earlier["watchlist"] = json!(["BTC"]);
         let read = serde_json::from_value::<Config>(earlier).unwrap();
-        assert!(read.market_update && read.watchlist.is_empty());
+        assert!(read.market_update);
     }
 
     #[test]

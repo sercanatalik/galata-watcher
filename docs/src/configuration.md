@@ -5,9 +5,9 @@ The watcher keeps one configuration, read and written through the [API](api.md).
 **The configuration.** `version` and each level's `generation` are set by
 the API, and a writer's values for them are ignored. Leaving out
 `accounts`, `near_liquidation_pct` (2 to 50, default 15), `network`,
-`digest`, `stop_alerts`, `pnl_summary`, `market_update`, `watchlist`,
-`move_alerts`, `move_pct` (0.5 to 10, default 1) or `levels` gives the
-default. `markets_url` is galata-markets' address, `http://` or `https://`:
+`digest`, `stop_alerts`, `pnl_summary`, `market_update`, `move_alerts`,
+`move_pct` (0.5 to 10, default 1) or `levels` gives the default. A
+`watchlist` an older galata-desk still writes is accepted and ignored. `markets_url` is galata-markets' address, `http://` or `https://`:
 everything is read from it, so without it nothing is watched. Liquidation and
 near-liquidation alerts have no off switch, and a field that tries to add
 one is refused.
@@ -25,7 +25,6 @@ one is refused.
   "stop_alerts": true,
   "pnl_summary": true,
   "market_update": true,
-  "watchlist": ["BTC", "xyz:NVDA"],
   "move_alerts": true,
   "move_pct": "1",
   "markets_url": "http://100.64.0.7:8780",
@@ -49,14 +48,15 @@ sends one alert, with its size and average price.
 off; it is on when left out. While it is off no summary is sent, and a slot
 that passed while it was off is not sent later.
 
-**Market update.** `watchlist` names the markets the quarter-hourly market
-update lists, in order, at most 40: `BTC`, or `dex:TICKER` on a builder dex.
-galata-desk writes its own watchlist here whenever it changes. `market_update`
-switches the update on or off; it is on when left out, and nothing is sent
-while the watchlist is empty.
+**Market update.** The markets the quarter-hourly update lists are the
+shared watchlist's Hyperliquid perpetuals, in its order, read from
+galata-markets: add or remove them in galata-desk, or through
+galata-markets' `/v1/watchlist`. `market_update` switches the update on or
+off; it is on when left out, and nothing is sent while the watchlist holds
+none.
 
 **Move alerts.** `move_alerts` switches [move alerts](alerts.md#move-alerts)
-on or off for every market in the `watchlist`; it is on when left out.
+on or off for every perpetual on the shared watchlist; it is on when left out.
 `move_pct` is the move, in percent of a market's pinned price, that sends an
 alert and pins the market again: from 0.5 to 10, 1 when left out. Switching
 move alerts off forgets every pin, so switching them back on pins each market

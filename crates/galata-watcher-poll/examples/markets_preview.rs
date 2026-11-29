@@ -1,8 +1,8 @@
 //! Print the market update as it would be sent now, ignoring the slot,
 //! quiet hours, the switch and `markets.json`. Reads the configuration in
-//! `--data` and galata-markets, with the token in `--markets-token-file`
-//! (`var/secrets/lane/markets_token` by default), and nothing else; writes
-//! nothing.
+//! `--data`, and the shared watchlist and prices from galata-markets, with
+//! the token in `--markets-token-file` (`var/secrets/lane/markets_token` by
+//! default), and nothing else; writes nothing.
 //!
 //! ```sh
 //! cargo run -p galata-watcher-poll --example markets_preview -- --data var/data          # HTML
@@ -18,6 +18,7 @@ use galata_watcher::check;
 use galata_watcher::files::Paths;
 use galata_watcher::markets;
 use galata_watcher::pnl;
+use galata_watcher::source;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -33,13 +34,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis() as u64;
     let paths = Paths::new(data);
     let config = check::load_config(&paths)?;
-    if config.watchlist.is_empty() {
-        return Err("the configuration's `watchlist` is empty: nothing would be sent".into());
-    }
     let client = check::Markets::new(&paths, token).client()?;
-    let quotes = markets::quotes(&client, &config.watchlist, true, now).await?;
+    let watchlist = source::watchlist(&client).await?;
+    if watchlist.is_empty() {
+        return Err("galata-markets' shared watchlist holds no Hyperliquid perpetual: nothing would be sent".into());
+    }
+    let quotes = markets::quotes(&client, &watchlist, true, now).await?;
     let time = pnl::trade_time(now, now, &config.digest.zone);
-    let m = markets::message(&format!("{time} (test)"), &config.watchlist, &quotes);
+    let m = markets::message(&format!("{time} (test)"), &watchlist, &quotes);
     println!("{}", if plain { m.plain() } else { m.html() });
     Ok(())
 }
