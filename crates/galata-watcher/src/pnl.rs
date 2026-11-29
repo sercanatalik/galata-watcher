@@ -793,19 +793,19 @@ mod tests {
     #[test]
     fn a_trade_drops_the_xyz_prefix_and_keeps_its_name_whole() {
         let trades = [
-            ("5h".to_string(), Trade { market: "xyz:BRENTOIL".into(), side: Side::Buy, size: d("55.39"), price: d("90.277"), time_ms: 0, mark: Some(d("90.477")) }),
-            ("5h".to_string(), Trade { market: "xyz:CL".into(), side: Side::Buy, size: d("60.227"), price: d("83.048"), time_ms: 0, mark: Some(d("82.948")) }),
+            ("5h".to_string(), Trade { market: "xyz:BRENTOIL".into(), side: Side::Buy, size: d("12.5"), price: d("71.234"), time_ms: 0, mark: Some(d("71.634")) }),
+            ("5h".to_string(), Trade { market: "xyz:CL".into(), side: Side::Buy, size: d("40.125"), price: d("64.051"), time_ms: 0, mark: Some(d("63.951")) }),
         ];
         let t = text("14:30", &one(windows("1", "2", "3")), &[], &HashMap::new(), &trades);
-        assert!(t.ends_with("Last trades ($):\n5h BRENTOIL +55.39 @90.277 +11\n5h CL +60.23 @83.048 -6"), "{t}");
+        assert!(t.ends_with("Last trades ($):\n5h BRENTOIL +12.5 @71.234 +5\n5h CL +40.13 @64.051 -4"), "{t}");
     }
 
     #[test]
     fn a_trades_figures_are_cut_to_significant_ones() {
         assert_eq!(figures(d("1234.5678"), 4), d("1235"));
         assert_eq!(figures(d("98765.4321"), 5), d("98765"));
-        assert_eq!(figures(d("90.277"), 5), d("90.277"));
-        assert_eq!(figures(d("60.227"), 4), d("60.23"));
+        assert_eq!(figures(d("71.234"), 5), d("71.234"));
+        assert_eq!(figures(d("40.125"), 4), d("40.13"));
         assert_eq!(figures(d("0.012345"), 4), d("0.01235"));
         assert_eq!(figures(d("123456"), 4), d("123456"), "whole digits stay");
     }
