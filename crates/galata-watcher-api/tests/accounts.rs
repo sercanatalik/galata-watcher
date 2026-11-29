@@ -31,7 +31,7 @@ async fn markets(seen: Arc<Mutex<Vec<String>>>) -> String {
                     return StatusCode::UNAUTHORIZED.into_response();
                 }
                 axum::Json(json!({"accounts": [
-                    {"venue": "derive-xyz", "alias": "owner_s3", "kinds": {"margin_state": 1_700_000_000_000_000_i64}},
+                    {"venue": "derive-xyz", "alias": "owner_s3", "name": "hedge book", "kinds": {"margin_state": 1_700_000_000_000_000_i64}},
                     {"venue": "hyperliquid", "alias": "main", "kinds": {"fills": 1_700_000_000_000_000_i64, "positions": null}}
                 ], "stream_reached": true}))
                 .into_response()
@@ -83,6 +83,9 @@ async fn the_accounts_galata_markets_serves_are_listed_by_venue_and_alias() {
         .collect();
     assert_eq!(names, [("derive-xyz", "owner_s3"), ("hyperliquid", "main")]);
     assert_eq!(body["stream_reached"], json!(true));
+    // Each with the name galata-markets serves (`show-venue-account-labels`).
+    assert_eq!(body["accounts"][0]["name"], json!("hedge book"));
+    assert_eq!(body["accounts"][1]["name"], Value::Null);
     assert_eq!(body["watching"], json!("all"));
     assert!(body["accounts"].as_array().unwrap().iter().all(|a| a["watched"] == json!(true)), "none named: every one watched");
     assert_eq!(*seen.lock().unwrap(), [format!("Bearer {MARKETS_TOKEN}")], "the markets token, never the API's");

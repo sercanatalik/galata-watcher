@@ -129,8 +129,8 @@ pub async fn run(galata: &Markets, paths: &Paths, now_ms: u64) -> Result<Outcome
 /// the stream sees a position only when it changes. A position without a
 /// liquidation price, or whose mark is stale or not served, is not judged.
 async fn near_positions(client: &Client, config: &Config, state: &mut State, now_ms: u64) -> Result<Vec<Alert>, CheckError> {
-    let accounts: Vec<AccountRef> = stream::watched(config, client)
-        .await?
+    let (watched, display) = stream::watched_named(config, client).await?;
+    let accounts: Vec<AccountRef> = watched
         .into_iter()
         .filter(|a| a.venue == source::MARKETS_VENUE)
         .collect();
@@ -142,7 +142,7 @@ async fn near_positions(client: &Client, config: &Config, state: &mut State, now
         .iter()
         .filter_map(|p| {
             let (mark, liquidation) = (p.mark?, p.liquidation?);
-            nearliq::position_alert(&mut state.near_positions, &p.account, &p.market, p.size, mark, liquidation, config.near_liquidation_pct, now_ms)
+            nearliq::position_alert(&mut state.near_positions, &p.account, display.of(&p.account), &p.market, p.size, mark, liquidation, config.near_liquidation_pct, now_ms)
         })
         .collect())
 }

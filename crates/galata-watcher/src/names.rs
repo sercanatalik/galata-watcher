@@ -11,6 +11,47 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use crate::client::{AccountRef, Listed};
+
+/// **How a message names an account** (`show-venue-account-labels`): by the
+/// name its venue gives it, such as a Derive subaccount's label, and by its
+/// alias where it has none. A name two accounts share, or one that is another
+/// account's alias, names neither: each is named by its alias, so no message
+/// names two accounts alike. The alias stays every key; this is words only.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Display {
+    by: HashMap<AccountRef, String>,
+}
+
+impl Display {
+    /// From galata-markets' account listing.
+    pub fn from_listing(listed: &[Listed]) -> Self {
+        let named: Vec<(AccountRef, String)> = listed
+            .iter()
+            .filter_map(|l| {
+                let name = l.name.as_deref()?.trim();
+                (!name.is_empty()).then(|| (l.account(), name.to_string()))
+            })
+            .collect();
+        let aliases: BTreeSet<&str> = listed.iter().map(|l| l.alias.as_str()).collect();
+        let by = named
+            .iter()
+            .filter(|(account, name)| {
+                let shared = named.iter().filter(|(_, other)| other == name).count() > 1;
+                let anothers_alias = aliases.contains(name.as_str()) && account.alias != *name;
+                !shared && !anothers_alias
+            })
+            .cloned()
+            .collect();
+        Display { by }
+    }
+
+    /// The words an account is named by.
+    pub fn of<'a>(&'a self, account: &'a AccountRef) -> &'a str {
+        self.by.get(account).map_or(account.alias.as_str(), String::as_str)
+    }
+}
+
 const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 /// An option in Derive's form.
@@ -88,6 +129,49 @@ fn short(market: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn listed(venue: &str, alias: &str, name: Option<&str>) -> Listed {
+        Listed { venue: venue.into(), alias: alias.into(), name: name.map(str::to_string), kinds: Default::default() }
+    }
+
+    #[test]
+    fn an_account_is_named_by_its_label_and_by_its_alias_without_one() {
+        let d = Display::from_listing(&[
+            listed("derive-xyz", "owner_s3", Some("hedge book")),
+            listed("derive-xyz", "owner_s1", Some("  ")),
+            listed("hyperliquid", "main", None),
+        ]);
+        assert_eq!(d.of(&AccountRef::new("derive-xyz", "owner_s3")), "hedge book");
+        assert_eq!(d.of(&AccountRef::new("derive-xyz", "owner_s1")), "owner_s1", "a blank label is none");
+        assert_eq!(d.of(&AccountRef::new("hyperliquid", "main")), "main");
+        assert_eq!(d.of(&AccountRef::new("derive-xyz", "owner_s9")), "owner_s9", "not listed: its alias");
+        assert_eq!(Display::default().of(&AccountRef::new("derive-xyz", "owner_s3")), "owner_s3", "no names known");
+    }
+
+    #[test]
+    fn two_accounts_with_one_label_are_each_named_by_alias() {
+        let d = Display::from_listing(&[
+            listed("derive-xyz", "owner_s1", Some("main")),
+            listed("derive-xyz", "owner_s3", Some("book")),
+            listed("derive-xyz", "owner_s2", Some("book")),
+            listed("hyperliquid", "main", None),
+        ]);
+        assert_eq!(d.of(&AccountRef::new("derive-xyz", "owner_s3")), "owner_s3");
+        assert_eq!(d.of(&AccountRef::new("derive-xyz", "owner_s2")), "owner_s2");
+        assert_eq!(d.of(&AccountRef::new("derive-xyz", "owner_s1")), "owner_s1", "another account's alias names neither");
+    }
+
+    #[test]
+    fn a_listing_without_names_parses_and_names_by_alias() {
+        let old: crate::client::Accounts =
+            serde_json::from_str(r#"{"accounts": [{"venue": "derive-xyz", "alias": "owner_s3", "kinds": {}}]}"#).unwrap();
+        assert_eq!(old.accounts[0].name, None);
+        let d = Display::from_listing(&old.accounts);
+        assert_eq!(d.of(&AccountRef::new("derive-xyz", "owner_s3")), "owner_s3");
+        let new: crate::client::Accounts =
+            serde_json::from_str(r#"{"accounts": [{"venue": "derive-xyz", "alias": "owner_s3", "name": "hedge book", "kinds": {}}]}"#).unwrap();
+        assert_eq!(Display::from_listing(&new.accounts).of(&AccountRef::new("derive-xyz", "owner_s3")), "hedge book");
+    }
 
     #[test]
     fn an_options_underlying_is_read_from_its_name() {

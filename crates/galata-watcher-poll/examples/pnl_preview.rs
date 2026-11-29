@@ -36,7 +36,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = check::load_config(&paths)?;
     let client = check::Markets::new(&paths, token).client()?;
 
-    let accounts = stream::watched(&config, &client).await?;
+    let (accounts, display) = stream::watched_named(&config, &client).await?;
     let mut windows = Vec::new();
     let mut fills = Vec::new();
     for a in &accounts {
@@ -51,7 +51,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .collect();
     let time = pnl::trade_time(now, now, &config.digest.zone);
     let underlying = pnl::underlying_marks(&client, &positions, now).await?;
-    let m = pnl::message_with(&format!("{time} (test)"), &windows, &positions, &day, &trades, &underlying);
+    let m = pnl::message_named(&format!("{time} (test)"), &windows, &positions, &day, &trades, &underlying, &display);
     // The book's risk ends the summary as it is sent.
     let m = galata_watcher::risk::with_risk(m, &galata_watcher::risk::fetch(&client, now).await);
     println!("{}", if plain { m.plain() } else { m.html() });

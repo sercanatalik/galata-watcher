@@ -328,7 +328,7 @@ async fn get_accounts(Extract(app): Extract<App>) -> Response {
             let rows: Vec<Value> = listed
                 .accounts
                 .iter()
-                .map(|a| json!({"venue": a.venue, "alias": a.alias, "kinds": a.kinds, "watched": watched(&a.account())}))
+                .map(|a| json!({"venue": a.venue, "alias": a.alias, "name": a.name, "kinds": a.kinds, "watched": watched(&a.account())}))
                 .collect();
             let watching = if config.accounts.is_some() { "named" } else { "all" };
             axum::Json(json!({"accounts": rows, "watching": watching, "stream_reached": listed.stream_reached})).into_response()

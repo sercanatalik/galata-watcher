@@ -1,5 +1,12 @@
 # Alerts and summaries
 
+**How an account is named.** A message names an account by the label its
+venue gives it, such as the label of a Derive subaccount set on derive.xyz,
+and by its alias (`owner_s3`, `main`) where it has none. A label two accounts
+share, or one that is another account's alias, names neither: both are named
+by alias. A changed label is used from the first message after galata-datawatch's
+next wallet snapshot. Configuration, history and the API keep the alias.
+
 Every message goes to the Telegram chat in the
 [configuration](configuration.md), into its topic's thread when the chat is
 a group with [topics](configuration.md#topics-a-quiet-phone): fills,
@@ -102,10 +109,10 @@ main
  closed / other       +463
 owner_s3
  ETH 2400P     +11.8k -235
-Last trades
-14:21     BTC B 0.05 @59,300
-13:02     ETH S    2 @3,012
-Thu 09:05 BTC B  0.5 @58,410
+Last trades ($)
+ 9m BTC +0.05 @59,300  +40
+ 1h ETH    -2 @3,012   -88
+ 2d BTC  +0.5 @58,410 +845
 Book risk
 1-day VaR 99%         $1,250
 Gross                $48,211
@@ -113,6 +120,13 @@ Largest      BTC 72% of VaR
 Gamma 99%               $195
 Vega         $300 at +5 vol
 ```
+
+In **Last trades ($)** each trade reads its age, its market, its size
+(positive bought, negative sold, to four significant figures), its average
+price (to five) and what it has made since at its market's mark now: the
+held position's mark, else Hyperliquid's. A Derive market no longer held has
+no mark and reads `n/a`. A market drops its `xyz:` prefix here (`BRENTOIL`, not
+`xyz:BRENTOIL`), so its name fits.
 
 In **Open positions ($)** both figures are dollars:
 - **Δ** is the position's dollar risk, positive for long exposure. A

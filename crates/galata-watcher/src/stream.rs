@@ -236,6 +236,11 @@ pub struct StreamState {
     /// moved to the minute check, and is inert.
     #[serde(default)]
     pub near: BTreeMap<String, NearSent>,
+    /// How each account is named in an alert, from the latest account
+    /// listing (`show-venue-account-labels`). Not saved: asked again with
+    /// the accounts every minute.
+    #[serde(skip)]
+    pub display: crate::names::Display,
 }
 
 impl StreamState {
@@ -366,7 +371,8 @@ impl StreamState {
             // A liquidation: once the rest of its fills have had time to come.
             if waited && quiet >= LIQUIDATION_MS {
                 let held = self.held.remove(key).expect("present");
-                return vec![liquidation_alert(&held, now_ms)];
+                let name = self.display.of(&held.account).to_string();
+                return vec![liquidation_alert(&held, &name, now_ms)];
             }
             return Vec::new();
         };
@@ -388,7 +394,8 @@ impl StreamState {
         if matches!(kind, Kind::TakeProfit | Kind::StopLoss) && !config.stop_alerts {
             return Vec::new();
         }
-        vec![fill_alert(kind, &order_id, &held, now_ms)]
+        let name = self.display.of(&held.account).to_string();
+        vec![fill_alert(kind, &order_id, &held, &name, now_ms)]
     }
 
     fn subaccounts(&mut self, account: &AccountRef, rows: &[Row], config: &Config, now_ms: u64) -> Vec<Alert> {
@@ -414,7 +421,7 @@ impl StreamState {
                             html: None,
                             account: Some(key.clone()),
                         }
-                        .with_message(&alert::subaccount_liquidation_message(&account.alias, late, event_ms)),
+                        .with_message(&alert::subaccount_liquidation_message(self.display.of(account), late, event_ms)),
                     );
                 }
                 Some(false) => {
@@ -451,7 +458,7 @@ impl StreamState {
                     html: None,
                     account: Some(key.clone()),
                 }
-                .with_message(&alert::near_subaccount_message(&account.alias, value, maintenance, pct)),
+                .with_message(&alert::near_subaccount_message(self.display.of(account), value, maintenance, pct)),
             );
         }
         out
@@ -462,7 +469,9 @@ fn order_key(account: &AccountRef, order_id: &str) -> String {
     format!("{}/{order_id}", account.path())
 }
 
-fn fill_alert(kind: Kind, order_id: &str, held: &Held, now_ms: u64) -> Alert {
+/// `name` is how the account is named in the words (`names::Display`); the
+/// id keeps its alias.
+fn fill_alert(kind: Kind, order_id: &str, held: &Held, name: &str, now_ms: u64) -> Alert {
     let late = now_ms.saturating_sub(held.event_ms) > LATE_MS;
     let prefix = match kind {
         Kind::TakeProfit => "tp",
@@ -485,10 +494,10 @@ fn fill_alert(kind: Kind, order_id: &str, held: &Held, now_ms: u64) -> Alert {
         html: None,
         account: Some(a.path()),
     }
-    .with_message(&alert::order_fill_message(kind, &a.alias, &held.market, held.side, held.size, held.price(), late, held.event_ms))
+    .with_message(&alert::order_fill_message(kind, name, &held.market, held.side, held.size, held.price(), late, held.event_ms))
 }
 
-fn liquidation_alert(held: &Held, now_ms: u64) -> Alert {
+fn liquidation_alert(held: &Held, name: &str, now_ms: u64) -> Alert {
     let late = now_ms.saturating_sub(held.event_ms) > LATE_MS;
     let a = &held.account;
     Alert {
@@ -505,7 +514,7 @@ fn liquidation_alert(held: &Held, now_ms: u64) -> Alert {
         html: None,
         account: Some(a.path()),
     }
-    .with_message(&alert::position_liquidated_message(&a.alias, &held.market, held.long, held.size, held.price(), late, held.event_ms))
+    .with_message(&alert::position_liquidated_message(name, &held.market, held.long, held.size, held.price(), late, held.event_ms))
 }
 
 mod opt_dec {
@@ -533,6 +542,22 @@ pub async fn watched(config: &Config, client: &client::Client) -> Result<Vec<Acc
         Some(named) => Ok(named.clone()),
         None => Ok(client.accounts().await?.accounts.iter().map(|a| a.account()).collect()),
     }
+}
+
+/// [`watched`], with how each account is named in a message
+/// (`show-venue-account-labels`): galata-markets' listing is always asked,
+/// for its names, even when the configuration names the accounts.
+pub async fn watched_named(
+    config: &Config,
+    client: &client::Client,
+) -> Result<(Vec<AccountRef>, crate::names::Display), client::ClientError> {
+    let listed = client.accounts().await?.accounts;
+    let display = crate::names::Display::from_listing(&listed);
+    let accounts = match &config.accounts {
+        Some(named) => named.clone(),
+        None => listed.iter().map(|a| a.account()).collect(),
+    };
+    Ok((accounts, display))
 }
 
 /// How far before the last event handled history is read again, for an event

@@ -65,6 +65,11 @@ impl std::fmt::Display for AccountRef {
 pub struct Listed {
     pub venue: String,
     pub alias: String,
+    /// What the venue calls it, such as a Derive subaccount's label
+    /// (`show-venue-account-labels`): `None` where it has none, or where
+    /// galata-markets predates names.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     #[serde(default)]
     pub kinds: BTreeMap<String, Option<i64>>,
 }

@@ -196,7 +196,9 @@ impl Run {
 
     /// The accounts to follow, what was missed, and the live stream after it.
     async fn start(&mut self) -> Result<Following, ClientError> {
-        let accounts = stream::watched(&self.config, &self.client).await?;
+        // With how each is named in an alert (`show-venue-account-labels`).
+        let (accounts, display) = stream::watched_named(&self.config, &self.client).await?;
+        self.state.display = display;
         let (alerts, after) = stream::catch_up(&mut self.state, &self.client, &accounts, &self.config, now_ms()).await?;
         self.emit(&alerts).map_err(|e| ClientError::Shape(format!("stdout: {e}")))?;
         let names: Vec<String> = accounts.iter().map(|a| a.path()).collect();
@@ -383,10 +385,12 @@ async fn main() -> ExitCode {
                 }
                 if following.is_some() && now.duration_since(refreshed) >= REFRESH {
                     refreshed = now;
-                    if let Ok(accounts) = stream::watched(&run.config, &run.client).await
-                        && following.as_ref().is_some_and(|f| f.accounts != accounts)
-                    {
-                        following = None;
+                    if let Ok((accounts, display)) = stream::watched_named(&run.config, &run.client).await {
+                        // A renamed label is used from the next alert.
+                        run.state.display = display;
+                        if following.as_ref().is_some_and(|f| f.accounts != accounts) {
+                            following = None;
+                        }
                     }
                 }
                 result

@@ -90,11 +90,11 @@ fn coverage(orders: &[OpenOrder]) -> HashMap<String, Covered> {
 /// PnL summary names it among these positions ([`names::names`]: `ETH` for
 /// `ETH-PERP`, `ETH 1600P` for an option), and its account's alias when the
 /// positions span more than one account.
-pub fn label(p: &Position, positions: &[Position]) -> String {
+pub fn label(p: &Position, positions: &[Position], display: &names::Display) -> String {
     let names = names::names(positions.iter().map(|q| q.market.as_str()));
     let market = &names[&p.market];
     let accounts: BTreeSet<&str> = positions.iter().map(|q| q.account.alias.as_str()).collect();
-    if accounts.len() > 1 { format!("{} {market}", p.account.alias) } else { market.clone() }
+    if accounts.len() > 1 { format!("{} {market}", display.of(&p.account)) } else { market.clone() }
 }
 
 /// A distance in percent, rounded: whole percent from 10% up, one decimal below.
@@ -137,6 +137,23 @@ pub fn message_with(
     undelivered: usize,
     underlying_marks: &HashMap<String, Decimal>,
 ) -> Message {
+    message_named(date, positions, pnl, orders, armed, alerts, undelivered, underlying_marks, &names::Display::default())
+}
+
+/// [`message_with`], naming each account as `display` says: by its venue
+/// label where it has one (`show-venue-account-labels`).
+#[allow(clippy::too_many_arguments)]
+pub fn message_named(
+    date: &str,
+    positions: &[Position],
+    pnl: &HashMap<String, Decimal>,
+    orders: &[OpenOrder],
+    armed: usize,
+    alerts: usize,
+    undelivered: usize,
+    underlying_marks: &HashMap<String, Decimal>,
+    display: &names::Display,
+) -> Message {
     let cover = coverage(orders);
     let mark = |yes: bool| if yes { "✓" } else { "✗" }.to_string();
     let mut m = Message::new().icon("🗓").line(vec![bold(format!("Daily digest, {date}"))]);
@@ -155,7 +172,7 @@ pub fn message_with(
         }
         let mut rows = vec![vec![String::new(), "Δ".into(), "24h".into(), "SL".into(), "TP".into(), "Liq".into()]];
         for account in accounts {
-            rows.push(vec![account.alias.clone()]);
+            rows.push(vec![display.of(account).to_string()]);
             for p in positions.iter().filter(|p| &p.account == account) {
                 let c = cover.get(&daypnl::key(p));
                 rows.push(vec![
@@ -176,7 +193,7 @@ pub fn message_with(
         let unstopped: Vec<String> = positions
             .iter()
             .filter(|p| !cover.get(&daypnl::key(p)).is_some_and(|c| c.stop))
-            .map(|p| label(p, positions))
+            .map(|p| label(p, positions, display))
             .collect();
         if !unstopped.is_empty() {
             m = m.line(vec![words("⚠️ "), bold(format!("No stop-loss: {}", unstopped.join(", ")))]);
@@ -233,7 +250,7 @@ pub async fn run(galata: &check::Markets, paths: &Paths, now_ms: u64) -> Result<
     };
     let state = State::load(&paths.state())?;
     let client = &galata.client()?;
-    let accounts = stream::watched(&config, client).await?;
+    let (accounts, display) = stream::watched_named(&config, client).await?;
     // Hyperliquid rows carry no mark: take it from market prices.
     let positions = source::with_marks(client, source::positions(client, &accounts).await?, now_ms).await?;
     let orders = source::open_orders(client, &accounts).await?;
@@ -242,7 +259,7 @@ pub async fn run(galata: &check::Markets, paths: &Paths, now_ms: u64) -> Result<
     let armed = config.levels.iter().filter(|l| state.is_armed(l)).count();
     let since = sent.last_ms.unwrap_or(now_ms.saturating_sub(24 * 60 * 60 * 1000));
     let (alerts, undelivered) = counts(paths, since)?;
-    let body = message_with(&date, &positions, &pnl, &orders, armed, alerts, undelivered, &underlying_marks);
+    let body = message_named(&date, &positions, &pnl, &orders, armed, alerts, undelivered, &underlying_marks, &display);
     Ok(Some(Outcome {
         alert: Alert {
             id: format!("digest-{date}"),
@@ -413,6 +430,19 @@ mod tests {
         let t = text("2026-11-19", &[put, other], &HashMap::new(), &[], 0, 0, 0);
         assert!(t.contains("\n ETH 1600P 29 ") && t.contains("\n ETH 1600P 26 "), "{t}");
         assert!(t.contains("No stop-loss: ETH 1600P 29, ETH 1600P 26"), "{t}");
+    }
+
+    #[test]
+    fn a_labelled_account_heads_its_group_and_names_its_unstopped_positions() {
+        let s3 = crate::client::AccountRef::new("derive-xyz", "owner_s3");
+        let listed = [crate::client::Listed { venue: s3.venue.clone(), alias: s3.alias.clone(), name: Some("hedge book".into()), kinds: Default::default() }];
+        let display = names::Display::from_listing(&listed);
+        let eth = Position { account: s3, ..position("ETH-PERP", "2", None) };
+        let t = message_named("2026-11-19", &[position("BTC", "1", Some("80")), eth], &btc_pnl(), &[trigger("BTC", "Stop Market")], 0, 0, 0, &HashMap::new(), &display).plain();
+        assert!(t.contains("\nhedge book\n ETH +$200 "), "{t}");
+        assert!(t.contains("\nmain\n BTC "), "{t}");
+        assert!(t.contains("No stop-loss: hedge book ETH"), "{t}");
+        assert!(!t.contains("owner_s3"), "{t}");
     }
 
     #[test]

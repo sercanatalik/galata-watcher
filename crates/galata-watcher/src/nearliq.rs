@@ -55,6 +55,7 @@ pub fn due(sent: &mut BTreeMap<String, NearSent>, key: &str, pct: Decimal, thres
 pub fn position_alert(
     sent: &mut BTreeMap<String, NearSent>,
     account: &AccountRef,
+    name: &str,
     market: &str,
     size: Decimal,
     mark: Decimal,
@@ -85,7 +86,7 @@ pub fn position_alert(
             html: None,
             account: Some(account.path()),
         }
-        .with_message(&alert::near_position_message(&account.alias, market, mark, liquidation, pct)),
+        .with_message(&alert::near_position_message(name, market, mark, liquidation, pct)),
     )
 }
 

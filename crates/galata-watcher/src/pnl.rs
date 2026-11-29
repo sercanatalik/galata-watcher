@@ -168,6 +168,21 @@ pub struct Trade {
     pub price: Decimal,
     /// The latest fill's time.
     pub time_ms: u64,
+    /// Its market's mark now, where known.
+    pub mark: Option<Decimal>,
+}
+
+impl Trade {
+    /// What the trade has made since, at the mark: bought below it or sold
+    /// above it is a gain. `None` without a mark.
+    pub fn pnl(&self) -> Option<Decimal> {
+        let mark = self.mark?;
+        let per_unit = match self.side {
+            Side::Buy => mark - self.price,
+            Side::Sell => self.price - mark,
+        };
+        Some(per_unit * self.size)
+    }
 }
 
 /// The last `n` trades, newest first. Fills of one order of one account
@@ -204,6 +219,7 @@ pub fn last_trades(fills: &[Fill], n: usize) -> Vec<Trade> {
                 size: size.normalize(),
                 price: price.normalize(),
                 time_ms: own[0].time_ms,
+                mark: None,
             }
         })
         .collect()
@@ -240,6 +256,28 @@ pub fn age(ms: u64, now_ms: u64) -> String {
     }
 }
 
+/// The dex prefix the trades table leaves off a market's name.
+const XYZ: &str = "xyz:";
+
+/// `d` to `n` significant figures, never rounding its whole part:
+/// `1234.5678` to 4 is `1235`, `0.012345` is `0.01235`.
+pub fn figures(d: Decimal, n: u32) -> Decimal {
+    let whole = d.abs().trunc();
+    let dp = if whole.is_zero() {
+        // Leading zeros after the point do not count.
+        let mut x = d.abs();
+        let mut zeros = 0;
+        while !x.is_zero() && x < Decimal::ONE / Decimal::TEN && zeros < 20 {
+            x *= Decimal::TEN;
+            zeros += 1;
+        }
+        zeros + n
+    } else {
+        n.saturating_sub(whole.to_string().len() as u32)
+    };
+    d.round_dp_with_strategy(dp, rust_decimal::RoundingStrategy::MidpointAwayFromZero).normalize()
+}
+
 /// The summary (`pnl-summary`; `redesign-pnl-summary-message`, design D5).
 ///
 /// `windows` are each account's, in the order watched. Accounts that are
@@ -250,8 +288,11 @@ pub fn age(ms: u64, now_ms: u64) -> String {
 /// name, and an account's group ends with a "closed / other" row when every
 /// position in it has a figure: what the 24h window holds that open
 /// positions do not. `trades` come with their ages already written, newest
-/// first. Markets are named over positions and trades together
-/// ([`names::names`]), and every table row fits [`WIDTH`]. Each position
+/// first: each is its signed size (bought positive), its average price and
+/// what it has made since at its mark ([`Trade::pnl`]), `n/a` without one;
+/// a trade's market drops its `xyz:` dex prefix, for room. Markets are named
+/// over positions and trades together ([`names::names`]), and every table
+/// row fits [`WIDTH`]. Each position
 /// states its dollar risk, `Δ$` ([`daypnl::delta_usd`]); an option's needs
 /// its underlying's price, which [`message_with`] is given and this is not.
 pub fn message(time: &str, windows: &[(AccountRef, Windows)], positions: &[Position], pnl: &HashMap<String, Decimal>, trades: &[(String, Trade)]) -> Message {
@@ -268,6 +309,20 @@ pub fn message_with(
     trades: &[(String, Trade)],
     underlying_marks: &HashMap<String, Decimal>,
 ) -> Message {
+    message_named(time, windows, positions, pnl, trades, underlying_marks, &names::Display::default())
+}
+
+/// [`message_with`], naming each account as `display` says: by its venue
+/// label where it has one (`show-venue-account-labels`).
+pub fn message_named(
+    time: &str,
+    windows: &[(AccountRef, Windows)],
+    positions: &[Position],
+    pnl: &HashMap<String, Decimal>,
+    trades: &[(String, Trade)],
+    underlying_marks: &HashMap<String, Decimal>,
+    display: &names::Display,
+) -> Message {
     let name_fit = Fit { width: WIDTH, shrink: 0 };
     let mut m = Message::new().icon("📊").line(vec![bold(format!("PnL summary, {time}"))]);
 
@@ -278,9 +333,9 @@ pub fn message_with(
     } else {
         let short = |d: Option<Decimal>| d.map_or("n/a".into(), daypnl::usd_short);
         let mut rows = vec![vec![String::new(), "24h".into(), "30D".into(), "All".into()]];
-        rows.extend(shown.iter().map(|(a, w)| vec![a.alias.clone(), short(w.day), short(w.month), short(w.all_time)]));
+        rows.extend(shown.iter().map(|(a, w)| vec![display.of(a).to_string(), short(w.day), short(w.month), short(w.all_time)]));
         m = m.table_fit(rows, &[Align::Left, Align::Right, Align::Right, Align::Right], 1, name_fit);
-        let changes: Vec<&str> = shown.iter().filter(|(_, w)| w.value_change).map(|(a, _)| a.alias.as_str()).collect();
+        let changes: Vec<&str> = shown.iter().filter(|(_, w)| w.value_change).map(|(a, _)| display.of(a)).collect();
         if !changes.is_empty() {
             m = m.line(vec![words(format!("Value change: {}", changes.join(", ")))]);
         }
@@ -306,7 +361,7 @@ pub fn message_with(
             if own.is_empty() {
                 continue;
             }
-            rows.push(vec![account.alias.clone()]);
+            rows.push(vec![display.of(account).to_string()]);
             for p in &own {
                 rows.push(vec![
                     format!(" {}", names[&p.market]),
@@ -329,15 +384,22 @@ pub fn message_with(
         let rows = trades
             .iter()
             .map(|(age, t)| {
-                let side = match t.side {
-                    Side::Buy => "B",
-                    Side::Sell => "S",
+                let sign = match t.side {
+                    Side::Buy => "+",
+                    Side::Sell => "-",
                 };
-                vec![age.clone(), names[&t.market].clone(), side.into(), amount(t.size), format!("@{}", amount(t.price))]
+                let name = &names[&t.market];
+                vec![
+                    age.clone(),
+                    name.strip_prefix(XYZ).unwrap_or(name).to_string(),
+                    format!("{sign}{}", amount(figures(t.size, 4))),
+                    format!("@{}", amount(figures(t.price, 5))),
+                    t.pnl().map_or("n/a".into(), daypnl::short),
+                ]
             })
             .collect();
-        let align = [Align::Right, Align::Left, Align::Left, Align::Right, Align::Left];
-        m = m.heading("Last trades").table_fit(rows, &align, 1, Fit { width: WIDTH, shrink: 1 });
+        let align = [Align::Right, Align::Left, Align::Right, Align::Left, Align::Right];
+        m = m.heading("Last trades ($)").table_fit(rows, &align, 1, Fit { width: WIDTH, shrink: 1 });
     }
     m
 }
@@ -384,6 +446,31 @@ pub async fn windows(client: &Client, account: &AccountRef, now_ms: u64) -> Resu
     }
 }
 
+/// Each trade's mark: a held position's where it has one, else a fresh
+/// Hyperliquid mark, asked once for the markets still without one. A Derive
+/// market not held has none.
+async fn with_marks(client: &Client, mut trades: Vec<Trade>, fills: &[Fill], positions: &[Position], now_ms: u64) -> Result<Vec<Trade>, CheckError> {
+    for t in trades.iter_mut() {
+        t.mark = positions.iter().find(|p| p.market == t.market).and_then(|p| p.mark);
+    }
+    let on_hyperliquid = |market: &str| fills.iter().any(|f| f.market == market && f.account.venue == source::MARKETS_VENUE);
+    let markets: Vec<String> = trades
+        .iter()
+        .filter(|t| t.mark.is_none() && on_hyperliquid(&t.market))
+        .map(|t| t.market.clone())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if markets.is_empty() {
+        return Ok(trades);
+    }
+    let prices = source::prices(client, &markets, None).await?;
+    for t in trades.iter_mut().filter(|t| t.mark.is_none()) {
+        t.mark = prices.get(&t.market).and_then(|p| source::fresh_mark(p, now_ms));
+    }
+    Ok(trades)
+}
+
 /// The summary, if one is due. Saves nothing; see [`commit`].
 pub async fn run(galata: &check::Markets, paths: &Paths, now_ms: u64) -> Result<Option<Outcome>, CheckError> {
     let config = check::load_config(paths)?;
@@ -392,7 +479,7 @@ pub async fn run(galata: &check::Markets, paths: &Paths, now_ms: u64) -> Result<
         return Ok(None);
     };
     let client = &galata.client()?;
-    let accounts = stream::watched(&config, client).await?;
+    let (accounts, display) = stream::watched_named(&config, client).await?;
     let mut all_windows = Vec::new();
     let mut fills = Vec::new();
     for a in &accounts {
@@ -403,14 +490,12 @@ pub async fn run(galata: &check::Markets, paths: &Paths, now_ms: u64) -> Result<
     let positions = source::with_marks(client, source::positions(client, &accounts).await?, now_ms).await?;
     let pnl = day_pnl(client, &positions, now_ms).await?;
     let underlying_marks = underlying_marks(client, &positions, now_ms).await?;
-    let trades: Vec<(String, Trade)> = last_trades(&fills, LAST_TRADES)
-        .into_iter()
-        .map(|t| (age(t.time_ms, now_ms), t))
-        .collect();
+    let trades = with_marks(client, last_trades(&fills, LAST_TRADES), &fills, &positions, now_ms).await?;
+    let trades: Vec<(String, Trade)> = trades.into_iter().map(|t| (age(t.time_ms, now_ms), t)).collect();
     // The book's risk across every venue (add-risk-controls): asked once,
     // and an answer that cannot be had is said, never a failed summary.
     let book_risk = crate::risk::fetch(client, now_ms).await;
-    let body = crate::risk::with_risk(message_with(&slot.time, &all_windows, &positions, &pnl, &trades, &underlying_marks), &book_risk);
+    let body = crate::risk::with_risk(message_named(&slot.time, &all_windows, &positions, &pnl, &trades, &underlying_marks, &display), &book_risk);
     Ok(Some(Outcome {
         alert: Alert {
             id: format!("pnl-{}", slot.id),
@@ -681,32 +766,60 @@ mod tests {
     #[test]
     fn the_summary_ends_with_the_last_trades() {
         let trades = vec![
-            ("9m".to_string(), Trade { market: "BTC".into(), side: Side::Sell, size: d("0.05"), price: d("59300"), time_ms: 0 }),
-            ("1d".to_string(), Trade { market: "ETH-PERP".into(), side: Side::Buy, size: d("1.2"), price: d("3012.5"), time_ms: 0 }),
+            ("9m".to_string(), Trade { market: "BTC".into(), side: Side::Sell, size: d("0.05"), price: d("59300"), time_ms: 0, mark: Some(d("60100")) }),
+            ("1d".to_string(), Trade { market: "ETH-PERP".into(), side: Side::Buy, size: d("1.2"), price: d("3012.5"), time_ms: 0, mark: None }),
         ];
         let m = message("14:30", &one(windows("1235", "-4102", "18870")), &[], &HashMap::new(), &trades);
         assert_eq!(
             m.plain(),
             "PnL summary, 14:30\n24h 30D All\nmain +$1,235 -$4,102 +$18.9k\nNo open positions.\n\
-             Last trades:\n9m BTC S 0.05 @59,300\n1d ETH B 1.2 @3,012.5"
+             Last trades ($):\n9m BTC -0.05 @59,300 -40\n1d ETH +1.2 @3,012.5 n/a"
         );
         assert!(
-            m.html().ends_with("<b>Last trades</b>\n<blockquote><code>9m BTC S 0.05 @59,300</code>\n<code>1d ETH B  1.2 @3,012.5</code></blockquote>"),
+            m.html().ends_with("<b>Last trades ($)</b>\n<blockquote><code>9m BTC -0.05 @59,300  -40</code>\n<code>1d ETH  +1.2 @3,012.5 n/a</code></blockquote>"),
             "{}",
             m.html()
         );
     }
 
     #[test]
+    fn a_trades_pnl_is_its_move_to_the_mark() {
+        let t = |side, mark: Option<&str>| Trade { market: "xyz:CL".into(), side, size: d("60"), price: d("83.05"), time_ms: 0, mark: mark.map(d) };
+        assert_eq!(t(Side::Buy, Some("84.05")).pnl(), Some(d("60")));
+        assert_eq!(t(Side::Sell, Some("84.05")).pnl(), Some(d("-60")));
+        assert_eq!(t(Side::Buy, None).pnl(), None);
+    }
+
+    #[test]
+    fn a_trade_drops_the_xyz_prefix_and_keeps_its_name_whole() {
+        let trades = [
+            ("5h".to_string(), Trade { market: "xyz:BRENTOIL".into(), side: Side::Buy, size: d("55.39"), price: d("90.277"), time_ms: 0, mark: Some(d("90.477")) }),
+            ("5h".to_string(), Trade { market: "xyz:CL".into(), side: Side::Buy, size: d("60.227"), price: d("83.048"), time_ms: 0, mark: Some(d("82.948")) }),
+        ];
+        let t = text("14:30", &one(windows("1", "2", "3")), &[], &HashMap::new(), &trades);
+        assert!(t.ends_with("Last trades ($):\n5h BRENTOIL +55.39 @90.277 +11\n5h CL +60.23 @83.048 -6"), "{t}");
+    }
+
+    #[test]
+    fn a_trades_figures_are_cut_to_significant_ones() {
+        assert_eq!(figures(d("1234.5678"), 4), d("1235"));
+        assert_eq!(figures(d("98765.4321"), 5), d("98765"));
+        assert_eq!(figures(d("90.277"), 5), d("90.277"));
+        assert_eq!(figures(d("60.227"), 4), d("60.23"));
+        assert_eq!(figures(d("0.012345"), 4), d("0.01235"));
+        assert_eq!(figures(d("123456"), 4), d("123456"), "whole digits stay");
+    }
+
+    #[test]
     fn an_option_reads_alike_in_positions_and_trades() {
         let mut held = position("ETH-20270319-2400-P", "-5");
         held.account = AccountRef::new("derive-xyz", "owner_s3");
-        let traded = Trade { market: "ETH-20270226-2400-P".into(), side: Side::Sell, size: d("3"), price: d("88"), time_ms: 0 };
-        let solo = Trade { market: "ETH-20270319-2800-C".into(), side: Side::Sell, size: d("5"), price: d("40"), time_ms: 0 };
+        let traded = Trade { market: "ETH-20270226-2400-P".into(), side: Side::Sell, size: d("3"), price: d("88"), time_ms: 0, mark: None };
+        let solo = Trade { market: "ETH-20270319-2800-C".into(), side: Side::Sell, size: d("5"), price: d("40"), time_ms: 0, mark: None };
         let w = Windows { value_change: true, ..windows("1", "2", "3") };
         let t = text("14:30", &[(held.account.clone(), w)], &[held], &HashMap::new(), &[("2h".into(), traded), ("3h".into(), solo)]);
         assert!(t.contains("\n ETH 2400P 19 n/a n/a\n"), "no delta, no underlying price: {t}");
-        assert!(t.contains("\n2h ETH 2400P 26 S 3 @88\n3h ETH 2800C S 5 @40"), "{t}");
+        assert!(t.contains("\n2h ETH 2400P 26 -3 @88 n/a\n3h ETH 2800C -5 @40 n/a"), "{t}");
     }
 
     #[test]
@@ -724,7 +837,7 @@ mod tests {
         let pnl: HashMap<String, Decimal> = positions.iter().map(|p| (daypnl::key(p), d("-123456.78"))).collect();
         let big = windows("-1234567", "98765432", "-99999");
         let windows = [(main(), big.clone()), (s3.clone(), Windows { value_change: true, ..big.clone() }), (long.clone(), big)];
-        let trade = |market: &str, size: &str, price: &str| Trade { market: market.into(), side: Side::Sell, size: d(size), price: d(price), time_ms: 0 };
+        let trade = |market: &str, size: &str, price: &str| Trade { market: market.into(), side: Side::Sell, size: d(size), price: d(price), time_ms: 0, mark: Some(d(price)) };
         let trades = [
             ("59m".to_string(), trade("ETH-20270619-2400-P", "12.345", "1234.56")),
             ("23h".to_string(), trade("xyz:BRENTOIL", "1234.5678", "98765.4321")),
@@ -735,6 +848,22 @@ mod tests {
             assert!(row.chars().count() <= WIDTH, "{row:?} in\n{html}");
         }
         assert!(html.contains("ETH 2400P 19Mar") && html.contains("ETH 2400P 19Jun"), "{html}");
+    }
+
+    #[test]
+    fn a_labelled_account_is_named_by_its_label_and_escaped() {
+        let s3 = AccountRef::new("derive-xyz", "owner_s3");
+        let listed = [crate::client::Listed { venue: s3.venue.clone(), alias: s3.alias.clone(), name: Some("vol <book>".into()), kinds: Default::default() }];
+        let display = names::Display::from_listing(&listed);
+        let held = Position { account: s3.clone(), ..position("ETH-PERP", "1") };
+        let w = [(main(), windows("1", "2", "3")), (s3.clone(), Windows { value_change: true, ..windows("4", "5", "6") })];
+        let m = message_named("14:30", &w, &[held], &HashMap::new(), &[], &HashMap::new(), &display);
+        let t = m.plain();
+        assert!(t.contains("\nvol <book> +$4 +$5 +$6\n"), "the grid row: {t}");
+        assert!(t.contains("Value change: vol <book>"), "{t}");
+        assert!(t.contains("Open positions ($):\nΔ 24h\nvol <book>\n ETH"), "the group: {t}");
+        assert!(!t.contains("owner_s3"), "{t}");
+        assert!(m.html().contains("vol &lt;book&gt;") && !m.html().contains("vol <book>"), "escaped: {}", m.html());
     }
 
     #[test]

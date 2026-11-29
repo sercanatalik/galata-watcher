@@ -36,7 +36,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let client = check::Markets::new(&paths, token).client()?;
 
     let state = State::load(&paths.state())?;
-    let accounts = stream::watched(&config, &client).await?;
+    let (accounts, display) = stream::watched_named(&config, &client).await?;
     let positions = source::with_marks(&client, source::positions(&client, &accounts).await?, now).await?;
     let orders = source::open_orders(&client, &accounts).await?;
     let pnl = day_pnl(&client, &positions, now).await?;
@@ -47,7 +47,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let today = digest::due(&config, &Sent::default(), now).unwrap_or_else(|| "today".into());
     let date = format!("{today} (test)");
     let underlying = galata_watcher::pnl::underlying_marks(&client, &positions, now).await?;
-    let m = digest::message_with(&date, &positions, &pnl, &orders, armed, alerts, undelivered, &underlying);
+    let m = digest::message_named(&date, &positions, &pnl, &orders, armed, alerts, undelivered, &underlying, &display);
     println!("{}", if plain { m.plain() } else { m.html() });
     Ok(())
 }

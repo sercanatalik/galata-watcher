@@ -8,7 +8,7 @@ empty body. Publish it only on loopback, a LAN address or a Tailscale address.
 |---|---|
 | `GET /config` | `200` with the configuration and `ETag: "<version>"`; `404` (with `ETag: "0"`) before the first write |
 | `PUT /config` | replaces the whole configuration; see below |
-| `GET /accounts` | `200` with the accounts galata-markets serves the watcher, each `{venue, alias, kinds, watched}`; `409` without `markets_url`, `503` without the API's galata-markets token, `502` when galata-markets refuses or does not answer |
+| `GET /accounts` | `200` with the accounts galata-markets serves the watcher, each `{venue, alias, name, kinds, watched}`, `name` being the venue's label for it or `null`; `409` without `markets_url`, `503` without the API's galata-markets token, `502` when galata-markets refuses or does not answer |
 | `GET /alerts?since=<ms>` | `200` with `{"alerts": [...]}`, newest first, each with `delivered` |
 | `GET /health` | `200` with `last_ok_ms`, `last_error`, `last_error_ms`, `config_version` |
 

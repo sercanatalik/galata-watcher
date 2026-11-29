@@ -133,7 +133,7 @@ async fn one_hyperliquid_accounts_summary_is_its_stated_windows_once_per_slot() 
     assert_eq!(price_asks, 1, "no option held: the only price ask is the positions' marks");
     assert!(!a.text.contains("closed / other"), "a position without a price drops it");
     // Then the last three trades, one line each.
-    let at = lines.iter().position(|l| *l == "Last trades:").expect("a trades section");
+    let at = lines.iter().position(|l| *l == "Last trades ($):").expect("a trades section");
     assert_eq!(lines.len(), at + 5, "{}", a.text);
     // Then the book's risk (add-risk-controls): this galata-markets serves
     // none, so the summary says so and is still sent.
@@ -239,6 +239,24 @@ async fn a_derive_positions_day_pnl_is_from_its_own_recorded_mark_a_day_ago() {
     let tickers = |q: &String| q.strip_prefix("/v1/prices?")?.split('&').find_map(|kv| kv.strip_prefix("tickers=")).map(str::to_string);
     let underlying_asks = asked.iter().filter_map(tickers).filter(|t| t == "ETH").count();
     assert_eq!(underlying_asks, 1, "{asked:?}");
+}
+
+#[tokio::test]
+async fn a_labelled_subaccount_heads_its_rows_by_its_label() {
+    let (held, _d, paths, m) = setup(json!({})).await;
+    {
+        let mut h = held.lock().unwrap();
+        h.names.insert("derive-xyz/owner_s3".into(), "hedge book".into());
+        h.set_now("derive-xyz", "owner_s3", "position_state", vec![
+            support::row("derive-xyz", "owner_s3", NOW, json!({"ticker": "ETH-PERP", "amount": "2", "mark_price": "3100", "delta": "1"})),
+        ]);
+    }
+    let a = pnl::run(&m, &paths, NOW).await.unwrap().expect("due").alert;
+    // The grid's wide figures leave the label shortened, as any name is.
+    assert!(a.text.contains("\nhedge bo… "), "its grid row: {}", a.text);
+    assert!(a.text.contains("Value change: hedge book"), "{}", a.text);
+    assert!(a.text.contains("\nhedge book\n ETH "), "its positions group: {}", a.text);
+    assert!(!a.text.contains("owner_s3"), "{}", a.text);
 }
 
 /// Every table row of a sent summary fits a phone's line.

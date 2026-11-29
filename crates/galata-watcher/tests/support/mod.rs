@@ -31,6 +31,8 @@ pub const TOKEN: &str = "watcher-markets-token";
 pub struct Held {
     /// `(venue, alias)`.
     pub accounts: Vec<(String, String)>,
+    /// `venue/alias` → the name galata-markets serves for it.
+    pub names: BTreeMap<String, String>,
     /// `venue/alias` → kind → rows.
     pub now: BTreeMap<String, BTreeMap<String, Vec<Value>>>,
     /// `venue/alias/kind` → rows, each with `at_micros`.
@@ -122,7 +124,12 @@ pub async fn serve(held: Shared) -> String {
             get(move || {
                 let held = a.clone();
                 async move {
-                    let rows: Vec<Value> = held.lock().unwrap().accounts.iter().map(|(v, al)| json!({"venue": v, "alias": al, "kinds": {}})).collect();
+                    let h = held.lock().unwrap();
+                    let rows: Vec<Value> = h
+                        .accounts
+                        .iter()
+                        .map(|(v, al)| json!({"venue": v, "alias": al, "name": h.names.get(&format!("{v}/{al}")), "kinds": {}}))
+                        .collect();
                     axum::Json(json!({"accounts": rows, "stream_reached": true}))
                 }
             }),

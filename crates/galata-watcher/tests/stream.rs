@@ -321,3 +321,34 @@ fn a_derive_subaccount_near_liquidation_names_its_value_and_margin_on_one_side_o
     assert!(s.handle(&derive(), "margin_state", &[margin("10000", "1600", false)], &c, 0).is_empty(), "16%: outside");
     assert!(s.handle(&derive(), "margin_state", &[margin("0", "0", false)], &c, 0).is_empty(), "no value: nothing to measure");
 }
+
+// ---- show-venue-account-labels ------------------------------------------
+
+fn named(pairs: &[(&AccountRef, &str)]) -> galata_watcher::names::Display {
+    let listed: Vec<client::Listed> = pairs
+        .iter()
+        .map(|(a, name)| client::Listed { venue: a.venue.clone(), alias: a.alias.clone(), name: Some(name.to_string()), kinds: Default::default() })
+        .collect();
+    galata_watcher::names::Display::from_listing(&listed)
+}
+
+#[test]
+fn alerts_name_an_account_by_its_label_and_keep_its_alias_in_their_ids() {
+    let c = cfg(json!({}));
+    let mut s = StreamState { display: named(&[(&main(), "hedge book"), (&derive(), "vol book")]), ..Default::default() };
+    let t = 1_000_000;
+    s.handle(&main(), "order_updates", &[update("7", "Stop Market", "0.5", "0", "filled")], &c, t);
+    let out = s.handle(&main(), "fills", &[fill("7", "1", "0.5", "61240")], &c, t);
+    assert_eq!(out[0].text, "BTC stop-loss filled on hedge book: sold 0.5 at 61,240");
+    assert_eq!((out[0].id.as_str(), out[0].account.as_deref()), ("sl-hyperliquid-main-7", Some("hyperliquid/main")));
+
+    let mut f = fill("41", "1", "3", "140");
+    f.insert("ticker".into(), json!("SOL"));
+    f.insert("liquidated".into(), json!(true));
+    s.handle(&main(), "fills", &[f], &c, t);
+    assert_eq!(s.tick(&c, t + 3_000)[0].text, "SOL long LIQUIDATED on hedge book: 3 at 140");
+
+    let out = s.handle(&derive(), "margin_state", &[margin("10000", "-50", true)], &c, t);
+    assert!(out[0].text.starts_with("vol book "), "{}", out[0].text);
+    assert_eq!(out[0].account.as_deref(), Some("derive-xyz/owner_s3"));
+}

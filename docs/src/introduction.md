@@ -19,8 +19,8 @@ summary. See [Alerts and summaries](alerts.md) for what each looks like.
 It reads everything from galata-markets
 ([galata-datawatch](https://github.com/sercanatalik/galata-datawatch)): the
 accounts' live stream for alerts, and their history and state, and market
-prices, for the summaries. It names an account by venue and alias, asks no
-venue anything, holds no trading key and no account's address, and never
+prices, for the summaries. It keys an account by venue and alias, names it
+in messages by its venue label where it has one, asks no venue anything, holds no trading key and no account's address, and never
 places, amends or cancels an order.
 
 ## Status
