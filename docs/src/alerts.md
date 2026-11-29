@@ -95,6 +95,8 @@ Book risk
 1-day VaR 99%         $1,250
 Gross                $48,211
 Largest      BTC 72% of VaR
+Gamma 99%               $195
+Vega         $300 at +5 vol
 ```
 
 B is a buy and S a sell. Trade times are the time for today, the weekday
@@ -105,6 +107,16 @@ measured it and galata-markets serves it (`/v1/risk`):
 - the 1-day value at risk at 99%;
 - the gross exposure;
 - the factor carrying the largest share of the VaR.
+
+When the book holds options, two more lines follow, as book totals:
+- **Gamma 99%**, the loss a 1-day move at 99% would cost the options'
+  gamma, beside the VaR and not in it;
+- **Vega**, the loss of a rise in implied volatility of the stated points
+  (5 unless the deployment sets another), for a book short volatility, or of
+  a fall, for one long it.
+
+A figure galata-risk could not measure reads "not measured". The per-ticker
+breakdown of spot, perpetual and options is in galata-desk, not here.
 
 A measurement more than fifteen minutes old says its age. A book that could
 not be measured says why, for example a held market with no daily history.

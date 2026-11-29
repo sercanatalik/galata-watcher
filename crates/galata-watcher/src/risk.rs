@@ -6,6 +6,10 @@
 //! factor carrying the largest share of VaR — or that the book could not be
 //! measured and why, or that no answer could be had. Nothing about it stops
 //! the summary.
+//!
+//! Where the book holds options, a schema 2 measurement (`extend-book-risk`)
+//! adds the options' gamma loss at 99% and vega loss with its shock, as book
+//! totals; the per-ticker breakdown is the desk's, never the summary's.
 
 use rust_decimal::Decimal;
 use rust_decimal::prelude::FromPrimitive;
@@ -28,11 +32,37 @@ pub enum BookRisk {
         largest: Option<(String, f64)>,
         /// Minutes since it was measured, when over [`STALE_MS`].
         stale_min: Option<u64>,
+        /// The options' totals, when the book holds options (schema 2).
+        options: Option<OptionTotals>,
     },
     /// galata-risk could not measure the book: the first reason.
     Unmeasured { what: String, why: String },
     /// No risk answer could be had.
     Unavailable,
+}
+
+/// The options' book totals, each `None` when galata-risk could not
+/// measure it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OptionTotals {
+    pub gamma_loss_99_usd: Option<f64>,
+    pub vega_loss_usd: Option<f64>,
+    /// The volatility shock the vega loss is stated at, in points.
+    pub vega_shock_points: f64,
+}
+
+/// The options' totals of a schema 2 measurement holding options; `None`
+/// for a schema 1 measurement or a book with no option.
+fn option_totals(m: &Value) -> Option<OptionTotals> {
+    let o = &m["options"];
+    if o["underlyings"].as_array().is_none_or(|u| u.is_empty()) {
+        return None;
+    }
+    Some(OptionTotals {
+        gamma_loss_99_usd: o["gamma_loss_99_usd"].as_f64(),
+        vega_loss_usd: o["vega_loss_usd"].as_f64(),
+        vega_shock_points: o["vega_shock_points"].as_f64()?,
+    })
 }
 
 /// The book's risk from `/v1/risk`'s answer, read at `now_ms`.
@@ -69,6 +99,7 @@ pub fn read(answer: Option<&Value>, now_ms: u64) -> BookRisk {
         gross_usd: m["gross_usd"].as_f64(),
         largest,
         stale_min,
+        options: option_totals(m),
     }
 }
 
@@ -95,6 +126,7 @@ pub fn with_risk(m: Message, risk: &BookRisk) -> Message {
             gross_usd,
             largest,
             stale_min,
+            options,
         } => {
             let mut rows = vec![vec!["1-day VaR 99%".to_string(), dollars(*var_99_usd)]];
             if let Some(g) = gross_usd {
@@ -104,6 +136,14 @@ pub fn with_risk(m: Message, risk: &BookRisk) -> Message {
                 rows.push(vec![
                     "Largest".into(),
                     format!("{factor} {share:.0}% of VaR"),
+                ]);
+            }
+            if let Some(o) = options {
+                let or_not = |v: Option<f64>| v.map_or_else(|| "not measured".to_string(), dollars);
+                rows.push(vec!["Gamma 99%".into(), or_not(o.gamma_loss_99_usd)]);
+                rows.push(vec![
+                    "Vega".into(),
+                    format!("{} at +{} vol", or_not(o.vega_loss_usd), o.vega_shock_points),
                 ]);
             }
             let heading = match stale_min {
@@ -144,7 +184,8 @@ mod tests {
                 var_99_usd: 1250.4,
                 gross_usd: Some(48210.75),
                 largest: Some(("BTC".into(), 72.4)),
-                stale_min: None
+                stale_min: None,
+                options: None,
             }
         );
         let text = with_risk(Message::new(), &r).plain();
@@ -154,6 +195,50 @@ mod tests {
         );
         assert!(text.contains("$48,211"), "{text}");
         assert!(text.contains("BTC 72% of VaR"), "{text}");
+        assert!(!text.contains("Gamma") && !text.contains("Vega"), "no option line: {text}");
+    }
+
+    #[test]
+    fn a_book_holding_options_states_the_two_totals_and_no_breakdown() {
+        let a = answer(json!({
+            "schema": 2, "measured_at": NOW * 1000, "var_99_usd": 1250.4, "gross_usd": 48210.75,
+            "unmeasured": [], "factors": [{"factor": "ETH", "share_pct": 100.0}],
+            "breakdown": [{"factor": "ETH", "spot_usd": 0.0, "perp_usd": 2000.0, "options_usd": -1600.0, "net_usd": 400.0, "legs": []}],
+            "options": {"gamma_loss_99_usd": 194.77, "vega_loss_usd": 300.0, "vega_shock_points": 5.0,
+                        "underlyings": [{"factor": "ETH"}], "unmeasured": []}
+        }));
+        let text = with_risk(Message::new(), &read(Some(&a), NOW)).plain();
+        assert!(text.contains("Gamma 99%") && text.contains("$195"), "{text}");
+        assert!(text.contains("Vega") && text.contains("$300 at +5 vol"), "{text}");
+        assert!(!text.contains("$2,000") && !text.contains("net"), "no breakdown: {text}");
+    }
+
+    #[test]
+    fn a_schema_1_measurement_states_no_option_line() {
+        let a = answer(json!({"schema": 1, "measured_at": NOW * 1000, "var_99_usd": 10.0,
+            "gross_usd": 100.0, "unmeasured": [], "factors": []}));
+        let r = read(Some(&a), NOW);
+        assert!(matches!(r, BookRisk::Measured { options: None, .. }));
+        let text = with_risk(Message::new(), &r).plain();
+        assert!(text.contains("$10") && !text.contains("Gamma"), "{text}");
+    }
+
+    #[test]
+    fn a_book_with_no_option_states_no_option_line_under_schema_2() {
+        let a = answer(json!({"schema": 2, "measured_at": NOW * 1000, "var_99_usd": 10.0,
+            "unmeasured": [], "factors": [],
+            "options": {"gamma_loss_99_usd": 0.0, "vega_loss_usd": 0.0, "vega_shock_points": 5.0, "underlyings": [], "unmeasured": []}}));
+        assert!(matches!(read(Some(&a), NOW), BookRisk::Measured { options: None, .. }));
+    }
+
+    #[test]
+    fn an_unmeasured_option_figure_says_so() {
+        let a = answer(json!({"schema": 2, "measured_at": NOW * 1000, "var_99_usd": 10.0,
+            "unmeasured": [], "factors": [],
+            "options": {"gamma_loss_99_usd": null, "vega_loss_usd": 300.0, "vega_shock_points": 5.0,
+                        "underlyings": [{"factor": "ETH"}], "unmeasured": [{"what": "x", "why": "no gamma"}]}}));
+        let text = with_risk(Message::new(), &read(Some(&a), NOW)).plain();
+        assert!(text.contains("Gamma 99%") && text.contains("not measured"), "{text}");
     }
 
     #[test]
