@@ -25,6 +25,7 @@ fn position(venue: &str, alias: &str, market: &str, mark: Option<&str>) -> Posit
         size: d("10"),
         mark: mark.map(d),
         liquidation: None,
+        delta: None,
     }
 }
 

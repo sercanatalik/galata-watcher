@@ -74,8 +74,8 @@ A missing digest is the sign that the watcher was down.
 
 At :00, :15, :30 and :45 in the digest's time zone, except from 01:00 to
 04:30: each watched account's PnL over 24h, 30D and all-time windows, each
-open position's 24-hour PnL, a `Closed / other` line that makes the positions
-add up to the 24h figure, and the last three trades as a reminder of what was
+open position's dollar risk (`Δ`) and 24-hour PnL, a `closed / other` line
+that makes the positions add up to the 24h figure, and the last three trades as a reminder of what was
 done. A Hyperliquid account's windows are the venue's own (perps, spot and
 vaults). A Derive subaccount's are the change in its recorded value over each
 window, labelled a value change: a deposit or withdrawal in the window moves
@@ -88,10 +88,14 @@ one order count as one trade, at their average price.
 24h        +$1,235
 30D        -$4,102
 All-time  +$18,870
-Open positions
-BTC             long   +$912
-ETH             short  -$140
-Closed / other         +$463
+Open positions ($)
+                    Δ  24h
+main
+ BTC           +30.0k +912
+ ETH           -12.0k -140
+ closed / other       +463
+owner_s3
+ ETH 2400P     +11.8k -235
 Last trades
 14:21     BTC B 0.05 @59,300
 13:02     ETH S    2 @3,012
@@ -103,6 +107,15 @@ Largest      BTC 72% of VaR
 Gamma 99%               $195
 Vega         $300 at +5 vol
 ```
+
+In **Open positions ($)** both figures are dollars:
+- **Δ** is the position's dollar risk, positive for long exposure. A
+  perpetual's is its size times its mark. An option's is its amount times its
+  delta times its underlying's Hyperliquid mark, so a short put reads positive
+  and a short call negative. There is no long/short marker: the sign says it.
+- **24h** is its PnL over the last 24 hours: the price move, trades and fees,
+  and funding. A Derive position's price a day ago is its own mark in the
+  account's recorded positions from then; with none recorded, it reads `n/a`.
 
 B is a buy and S a sell. Trade times are the time for today, the weekday
 within the last week, and the date before that.

@@ -50,7 +50,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map(|t| (pnl::age(t.time_ms, now), t))
         .collect();
     let time = pnl::trade_time(now, now, &config.digest.zone);
-    let m = pnl::message(&format!("{time} (test)"), &windows, &positions, &day, &trades);
+    let underlying = pnl::underlying_marks(&client, &positions, now).await?;
+    let m = pnl::message_with(&format!("{time} (test)"), &windows, &positions, &day, &trades, &underlying);
     // The book's risk ends the summary as it is sent.
     let m = galata_watcher::risk::with_risk(m, &galata_watcher::risk::fetch(&client, now).await);
     println!("{}", if plain { m.plain() } else { m.html() });

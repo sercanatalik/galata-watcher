@@ -263,6 +263,7 @@ mod tests {
             size: szi.parse().unwrap(),
             mark: Some(Decimal::ONE_HUNDRED),
             liquidation: liq.map(|l| l.parse().unwrap()),
+            delta: None,
         }
     }
 

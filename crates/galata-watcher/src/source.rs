@@ -219,6 +219,9 @@ pub struct Position {
     pub size: Decimal,
     pub mark: Option<Decimal>,
     pub liquidation: Option<Decimal>,
+    /// Per unit, as the venue states it: Derive's, `1` for a perpetual and
+    /// the option's delta for an option. Hyperliquid states none.
+    pub delta: Option<Decimal>,
 }
 
 impl Position {
@@ -235,6 +238,7 @@ impl Position {
             size,
             mark: client::dec(row, "mark").or_else(|| client::dec(row, "mark_price")),
             liquidation: client::dec(row, "liquidation_price"),
+            delta: client::dec(row, "delta"),
         })
     }
 
@@ -353,6 +357,27 @@ async fn rows(client: &Client, account: &AccountRef, kind: &str, from_ms: u64, t
     Ok(out)
 }
 
+/// **Each instrument's mark at `at_ms`, from the account's own recorded
+/// positions** (`position-risk-and-derive-day-pnl`, D3): the `mark_price` of
+/// the newest `position_state` row of each market recorded in the two hours
+/// up to `at_ms`. What a Derive position was valued at then, where no market
+/// tape is captured. A market with no row then is absent.
+pub async fn recorded_marks(client: &Client, account: &AccountRef, at_ms: u64) -> Result<BTreeMap<String, Decimal>, ClientError> {
+    let rows = rows(client, account, "position_state", at_ms.saturating_sub(2 * HOUR_MS), at_ms + 1).await?;
+    let mut newest: BTreeMap<String, (u64, Decimal)> = BTreeMap::new();
+    for r in &rows {
+        let (Some(mark), time) = (client::dec(r, "mark_price"), client::time_ms(r)) else { continue };
+        if time > at_ms {
+            continue;
+        }
+        let market = client::market(r);
+        if newest.get(&market).is_none_or(|(t, _)| time >= *t) {
+            newest.insert(market, (time, mark));
+        }
+    }
+    Ok(newest.into_iter().map(|(m, (_, mark))| (m, mark)).collect())
+}
+
 /// One account's fills in `[from, to)`, oldest first.
 pub async fn fills(client: &Client, account: &AccountRef, from_ms: u64, to_ms: u64) -> Result<Vec<Fill>, ClientError> {
     let mut out: Vec<Fill> = rows(client, account, "fills", from_ms, to_ms).await?.iter().filter_map(|r| Fill::of(account, r)).collect();
@@ -453,11 +478,15 @@ mod tests {
         let hl = json!({"ticker": "NVDA", "dex": "xyz", "size": "-2", "mark": "200", "liquidation_price": "230"});
         let p = Position::of(&main, hl.as_object().unwrap()).unwrap();
         assert_eq!((p.market.as_str(), p.long(), p.value()), ("xyz:NVDA", false, Some(Decimal::from(-400))));
+        assert_eq!(p.delta, None, "Hyperliquid states no delta");
         assert_eq!(p.distance_pct(), Some(Decimal::from(15)));
         let s3 = AccountRef::new(DERIVE, "owner_s3");
         let derive = json!({"ticker": "ETH-PERP", "dex": null, "amount": "1.5", "mark_price": "3000", "liquidation_price": null});
         let p = Position::of(&s3, derive.as_object().unwrap()).unwrap();
         assert_eq!((p.market.as_str(), p.value(), p.distance_pct()), ("ETH-PERP", Some(Decimal::from(4500)), None));
         assert!(Position::of(&main, json!({"ticker": "BTC", "size": "0"}).as_object().unwrap()).is_none());
+        let option = json!({"ticker": "ETH-20270129-1600-P", "dex": null, "amount": "-15", "mark_price": "145.7", "delta": "-0.411953"});
+        let p = Position::of(&s3, option.as_object().unwrap()).unwrap();
+        assert_eq!((p.market.as_str(), p.delta), ("ETH-20270129-1600-P", Some("-0.411953".parse().unwrap())));
     }
 }

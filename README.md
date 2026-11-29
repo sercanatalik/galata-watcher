@@ -113,10 +113,16 @@ the venue states them (perps, spot and vaults), Derive's as the change in the
 subaccount's recorded value, named under the grid as a value change. An
 account with no position and no change over 24 hours is left out, whatever
 its balance.
-Then the open positions, grouped under each account's name, each with its
-side (`L`/`S`) and 24-hour PnL, computed as in the digest, and a
-`closed / other` row that makes an account's positions add up to its 24h
-figure; then the last three trades by age (`12m`, `9h`, `2d`), fills of one
+Then the open positions, under `Open positions ($)`, grouped under each
+account's name, each with two figures in dollars:
+- `Δ`, its dollar risk, positive for long exposure: a perpetual's size times
+  its mark, an option's amount times its delta times its underlying's
+  Hyperliquid mark. There is no long/short marker, since the sign says it;
+- `24h`, its 24-hour PnL, computed as in the digest. A Derive position's
+  price a day ago is its own mark in the account's recorded positions then.
+
+An account's group ends with a `closed / other` row that makes its positions
+add up to its 24h figure; then the last three trades by age (`12m`, `9h`, `2d`), fills of one
 order together at their average price. Markets are named short: `ETH-PERP`
 as `ETH`, a Derive option as `ETH 2400P`, with its expiry's day (`19`) only
 when another expiry of the same strike is shown. Every table row is at most

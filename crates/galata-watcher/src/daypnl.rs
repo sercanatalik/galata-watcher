@@ -11,6 +11,7 @@ use std::collections::{BTreeSet, HashMap};
 use rust_decimal::Decimal;
 
 use crate::alert::{self, Side};
+use crate::names;
 use crate::client::{AccountRef, Client};
 use crate::check::CheckError;
 use crate::source::{self, Fill, Funding, Position};
@@ -52,6 +53,25 @@ pub fn window_pnl(p: &Position, fills: &[Fill], funding: &[Funding], price_then:
     Some(p.value()? - value_then - paid + received)
 }
 
+/// A position's dollar risk, `Δ$`, signed so that long exposure is
+/// positive (`position-risk-and-derive-day-pnl`, design D1). An option's is
+/// its amount × its delta × its underlying's price, from `underlying_marks`
+/// by underlying (`ETH`); anything else's is its size × its mark. `None`
+/// when a part of it is missing.
+pub fn delta_usd(p: &Position, underlying_marks: &HashMap<String, Decimal>) -> Option<Decimal> {
+    match names::option_underlying(&p.market) {
+        Some(underlying) => Some(p.size * p.delta? * underlying_marks.get(underlying)?),
+        None => p.value(),
+    }
+}
+
+/// [`usd_short`] without its `$`, for a table whose heading says its
+/// figures are dollars: `+12.3k`, `-1,234`, `+71.60`; 6 characters or fewer
+/// up to 99.9M.
+pub fn short(d: Decimal) -> String {
+    usd_short(d).replacen('$', "", 1)
+}
+
 /// Dollars as a person reads them, signed: `+$1,235`, `-$12.40`. Whole
 /// dollars from $100 up.
 pub fn usd(d: Decimal) -> String {
@@ -85,8 +105,10 @@ pub fn usd_short(d: Decimal) -> String {
 }
 
 /// Each position's PNL over the 24 hours before `now_ms`, by [`key`]. A
-/// position whose price a day ago is needed and not to be had is left out:
-/// a Derive market's, until Derive capture runs.
+/// Hyperliquid market's price a day ago is from the tape; a Derive
+/// position's is its own mark then, from the account's recorded positions
+/// (`position-risk-and-derive-day-pnl`, D3). A position whose price a day
+/// ago is needed and not to be had is left out.
 pub async fn day_pnl(client: &Client, positions: &[Position], now_ms: u64) -> Result<HashMap<String, Decimal>, CheckError> {
     let start = now_ms.saturating_sub(DAY_MS);
     let accounts: BTreeSet<&AccountRef> = positions.iter().map(|p| &p.account).collect();
@@ -96,9 +118,19 @@ pub async fn day_pnl(client: &Client, positions: &[Position], now_ms: u64) -> Re
         fills.extend(source::fills(client, a, start, now_ms + 1).await?);
         funding.extend(source::funding(client, a, start, now_ms + 1).await?);
     }
+    let mut recorded: HashMap<&AccountRef, std::collections::BTreeMap<String, Decimal>> = HashMap::new();
+    for a in positions.iter().map(|p| &p.account).filter(|a| a.venue == source::DERIVE) {
+        if !recorded.contains_key(a) {
+            recorded.insert(a, source::recorded_marks(client, a, start).await?);
+        }
+    }
     let mut out = HashMap::new();
     for p in positions {
-        let price_then = if p.account.venue == source::MARKETS_VENUE { source::close_at(client, &p.market, start).await? } else { None };
+        let price_then = if p.account.venue == source::MARKETS_VENUE {
+            source::close_at(client, &p.market, start).await?
+        } else {
+            recorded.get(&p.account).and_then(|m| m.get(&p.market)).copied()
+        };
         if let Some(d) = window_pnl(p, &fills, &funding, price_then) {
             out.insert(key(p), d);
         }
@@ -154,6 +186,7 @@ mod tests {
             size: size.parse().unwrap(),
             mark: Some(Decimal::ONE_HUNDRED),
             liquidation: None,
+            delta: None,
         }
     }
 
@@ -218,6 +251,50 @@ mod tests {
         let mut other = fill("BTC", Side::Buy, "1", "95", "0");
         other.account = AccountRef::new("hyperliquid", "other");
         assert_eq!(window_pnl(&p, &[other], &[], Some(d("90"))), Some(d("10")));
+    }
+
+    fn option(market: &str, amount: &str, delta: &str) -> Position {
+        Position {
+            account: AccountRef::new("derive-xyz", "owner_s3"),
+            market: market.into(),
+            size: d(amount),
+            mark: Some(d("150")),
+            liquidation: None,
+            delta: Some(d(delta)),
+        }
+    }
+
+    #[test]
+    fn dollar_risk_is_notional_for_a_perpetual_and_delta_adjusted_for_an_option() {
+        let eth = HashMap::from([("ETH".to_string(), d("2000"))]);
+        // A perpetual: long 156 HYPE marked at 62.50.
+        let mut hype = position("HYPE", "156");
+        hype.mark = Some(d("62.50"));
+        assert_eq!(delta_usd(&hype, &eth), Some(d("9750")));
+        assert_eq!(usd_short(delta_usd(&hype, &eth).unwrap()), "+$9,750");
+        // A short put is long delta; a short call is short delta.
+        let put = option("ETH-20270129-1600-P", "-15", "-0.40");
+        let call = option("ETH-20270129-1900-C", "-20", "0.30");
+        assert_eq!(usd_short(delta_usd(&put, &eth).unwrap()), "+$12.0k");
+        assert_eq!(usd_short(delta_usd(&call, &eth).unwrap()), "-$12.0k");
+        // No price for the underlying, or no delta: none.
+        assert_eq!(delta_usd(&put, &HashMap::new()), None);
+        assert_eq!(delta_usd(&Position { delta: None, ..put }, &eth), None);
+        // A short perpetual without a mark: none.
+        let mut short = position("ETH", "-2");
+        short.mark = None;
+        assert_eq!(delta_usd(&short, &eth), None);
+    }
+
+    #[test]
+    fn a_derive_perpetuals_day_counts_its_funding_when_recorded_and_none_when_not() {
+        // 2 ETH-PERP, marked 3,000 a day ago (from the account's own record)
+        // and 3,100 now.
+        let owner = AccountRef::new("derive-xyz", "owner_s3");
+        let p = Position { account: owner.clone(), mark: Some(d("3100")), ..position("ETH-PERP", "2") };
+        let paid = Funding { account: owner, market: "ETH-PERP".into(), usdc: d("-1.5"), time_ms: 1 };
+        assert_eq!(window_pnl(&p, &[], &[paid], Some(d("3000"))), Some(d("198.5")), "funding recorded: counted");
+        assert_eq!(window_pnl(&p, &[], &[], Some(d("3000"))), Some(d("200")), "none recorded: the move alone");
     }
 
     #[test]

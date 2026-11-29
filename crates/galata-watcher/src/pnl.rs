@@ -27,7 +27,7 @@ use crate::alert::{Alert, Kind, Side, amount};
 use crate::check::{self, CheckError};
 use crate::client::{AccountRef, Client};
 use crate::config::Config;
-use crate::daypnl::{self, DAY_MS, day_pnl, usd};
+use crate::daypnl::{self, DAY_MS, day_pnl};
 use crate::files::{self, Paths};
 use crate::message::{Align, Fit, Message, bold, text as words};
 use crate::names;
@@ -154,9 +154,6 @@ impl Windows {
     }
 }
 
-fn or_na(d: Option<Decimal>) -> String {
-    d.map_or("n/a".into(), usd)
-}
 
 /// How many trades the summary ends with.
 pub const LAST_TRADES: usize = 3;
@@ -254,8 +251,23 @@ pub fn age(ms: u64, now_ms: u64) -> String {
 /// position in it has a figure: what the 24h window holds that open
 /// positions do not. `trades` come with their ages already written, newest
 /// first. Markets are named over positions and trades together
-/// ([`names::names`]), and every table row fits [`WIDTH`].
+/// ([`names::names`]), and every table row fits [`WIDTH`]. Each position
+/// states its dollar risk, `Δ$` ([`daypnl::delta_usd`]); an option's needs
+/// its underlying's price, which [`message_with`] is given and this is not.
 pub fn message(time: &str, windows: &[(AccountRef, Windows)], positions: &[Position], pnl: &HashMap<String, Decimal>, trades: &[(String, Trade)]) -> Message {
+    message_with(time, windows, positions, pnl, trades, &HashMap::new())
+}
+
+/// [`message`], with options' underlyings' prices, by underlying (`ETH`),
+/// for their `Δ$`.
+pub fn message_with(
+    time: &str,
+    windows: &[(AccountRef, Windows)],
+    positions: &[Position],
+    pnl: &HashMap<String, Decimal>,
+    trades: &[(String, Trade)],
+    underlying_marks: &HashMap<String, Decimal>,
+) -> Message {
     let name_fit = Fit { width: WIDTH, shrink: 0 };
     let mut m = Message::new().icon("📊").line(vec![bold(format!("PnL summary, {time}"))]);
 
@@ -285,7 +297,10 @@ pub fn message(time: &str, windows: &[(AccountRef, Windows)], positions: &[Posit
                 accounts.push(&p.account);
             }
         }
-        let mut rows: Vec<Vec<String>> = Vec::new();
+        // `Open positions ($)`: dollars without their `$`, no side column (Δ's
+        // sign is the direction), one space apart, so names of 17 fit.
+        let short = |d: Option<Decimal>| d.map_or("n/a".into(), daypnl::short);
+        let mut rows: Vec<Vec<String>> = vec![vec![String::new(), "Δ".into(), "24h".into()]];
         for account in accounts {
             let own: Vec<&Position> = positions.iter().filter(|p| &p.account == account).collect();
             if own.is_empty() {
@@ -293,18 +308,21 @@ pub fn message(time: &str, windows: &[(AccountRef, Windows)], positions: &[Posit
             }
             rows.push(vec![account.alias.clone()]);
             for p in &own {
-                let side = if p.long() { "L" } else { "S" };
-                rows.push(vec![format!(" {}", names[&p.market]), side.into(), or_na(pnl.get(&daypnl::key(p)).copied())]);
+                rows.push(vec![
+                    format!(" {}", names[&p.market]),
+                    short(daypnl::delta_usd(p, underlying_marks)),
+                    short(pnl.get(&daypnl::key(p)).copied()),
+                ]);
             }
             let w = windows.iter().find(|(a, _)| a == account).map(|(_, w)| w);
             if let Some(w) = w.filter(|w| !w.value_change) {
                 let listed: Option<Decimal> = own.iter().map(|p| pnl.get(&daypnl::key(p)).copied()).sum();
                 if let (Some(day), Some(listed)) = (w.day, listed) {
-                    rows.push(vec![" closed / other".into(), String::new(), usd(day - listed)]);
+                    rows.push(vec![" closed / other".into(), String::new(), daypnl::short(day - listed)]);
                 }
             }
         }
-        m = m.heading("Open positions").table_fit(rows, &[Align::Left, Align::Left, Align::Right], 2, name_fit);
+        m = m.heading("Open positions ($)").table_fit(rows, &[Align::Left, Align::Right, Align::Right], 1, name_fit);
     }
 
     if !trades.is_empty() {
@@ -322,6 +340,24 @@ pub fn message(time: &str, windows: &[(AccountRef, Windows)], positions: &[Posit
         m = m.heading("Last trades").table_fit(rows, &align, 1, Fit { width: WIDTH, shrink: 1 });
     }
     m
+}
+
+/// Each held option's underlying's Hyperliquid mark, fresh, by underlying
+/// (`ETH`), for its `Δ$` (`position-risk-and-derive-day-pnl`, D2). One ask
+/// of the prices; none when no option is held.
+pub async fn underlying_marks(client: &Client, positions: &[Position], now_ms: u64) -> Result<HashMap<String, Decimal>, CheckError> {
+    let underlyings: Vec<String> = positions
+        .iter()
+        .filter_map(|p| names::option_underlying(&p.market))
+        .map(str::to_string)
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if underlyings.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let prices = source::prices(client, &underlyings, None).await?;
+    Ok(prices.iter().filter_map(|(u, p)| Some((u.clone(), source::fresh_mark(p, now_ms)?))).collect())
 }
 
 /// The summary's plain text; see [`message`].
@@ -366,6 +402,7 @@ pub async fn run(galata: &check::Markets, paths: &Paths, now_ms: u64) -> Result<
     // Hyperliquid rows carry no mark: take it from market prices.
     let positions = source::with_marks(client, source::positions(client, &accounts).await?, now_ms).await?;
     let pnl = day_pnl(client, &positions, now_ms).await?;
+    let underlying_marks = underlying_marks(client, &positions, now_ms).await?;
     let trades: Vec<(String, Trade)> = last_trades(&fills, LAST_TRADES)
         .into_iter()
         .map(|t| (age(t.time_ms, now_ms), t))
@@ -373,7 +410,7 @@ pub async fn run(galata: &check::Markets, paths: &Paths, now_ms: u64) -> Result<
     // The book's risk across every venue (add-risk-controls): asked once,
     // and an answer that cannot be had is said, never a failed summary.
     let book_risk = crate::risk::fetch(client, now_ms).await;
-    let body = crate::risk::with_risk(message(&slot.time, &all_windows, &positions, &pnl, &trades), &book_risk);
+    let body = crate::risk::with_risk(message_with(&slot.time, &all_windows, &positions, &pnl, &trades, &underlying_marks), &book_risk);
     Ok(Some(Outcome {
         alert: Alert {
             id: format!("pnl-{}", slot.id),
@@ -441,6 +478,7 @@ mod tests {
             size: szi.parse().unwrap(),
             mark: Some(Decimal::ONE_HUNDRED),
             liquidation: None,
+            delta: None,
         }
     }
 
@@ -576,12 +614,13 @@ mod tests {
         assert_eq!(
             m.plain(),
             "PnL summary, 14:30\n24h 30D All\nmain +$1,235 -$4,102 +$18.9k\n\
-             Open positions:\nmain\n BTC L +$912\n ETH S -$140\n closed / other +$463"
+             Open positions ($):\nΔ 24h\nmain\n BTC +50.00 +912\n ETH -200 -140\n closed / other +463"
         );
         assert!(
             m.html().ends_with(
-                "<b>Open positions</b>\n<blockquote><code>main</code>\n<code> BTC             L  +$912</code>\n\
-                 <code> ETH             S  -$140</code>\n<code> closed / other     +$463</code></blockquote>"
+                "<b>Open positions ($)</b>\n<blockquote><code>                     Δ  24h</code>\n<code>main</code>\n\
+                 <code> BTC            +50.00 +912</code>\n<code> ETH              -200 -140</code>\n\
+                 <code> closed / other        +463</code></blockquote>"
             ),
             "{}",
             m.html()
@@ -666,7 +705,7 @@ mod tests {
         let solo = Trade { market: "ETH-20270319-2800-C".into(), side: Side::Sell, size: d("5"), price: d("40"), time_ms: 0 };
         let w = Windows { value_change: true, ..windows("1", "2", "3") };
         let t = text("14:30", &[(held.account.clone(), w)], &[held], &HashMap::new(), &[("2h".into(), traded), ("3h".into(), solo)]);
-        assert!(t.contains("\n ETH 2400P 19 S n/a\n"), "{t}");
+        assert!(t.contains("\n ETH 2400P 19 n/a n/a\n"), "no delta, no underlying price: {t}");
         assert!(t.contains("\n2h ETH 2400P 26 S 3 @88\n3h ETH 2800C S 5 @40"), "{t}");
     }
 
@@ -699,10 +738,28 @@ mod tests {
     }
 
     #[test]
+    fn the_longest_option_names_fit_beside_six_character_figures() {
+        let s3 = AccountRef::new("derive-xyz", "owner_s3");
+        let opt = |market: &str| Position { account: s3.clone(), delta: Some(d("-0.41")), ..position(market, "-30") };
+        let positions = [opt("ETH-20270129-1600-P"), opt("ETH-20270429-1600-P")];
+        let pnl: HashMap<String, Decimal> = positions.iter().map(|p| (daypnl::key(p), d("-1234"))).collect();
+        let eth = HashMap::from([("ETH".to_string(), d("1000"))]);
+        let w = [(s3.clone(), Windows { value_change: true, ..windows("1", "2", "3") })];
+        let m = message_with("14:30", &w, &positions, &pnl, &[], &eth);
+        let html = m.html();
+        for row in html.lines().filter_map(|l| l.split("<code>").nth(1)?.split("</code>").next()) {
+            assert!(row.chars().count() <= WIDTH, "{row:?} in\n{html}");
+        }
+        // -30 × -0.41 × 1,000 = +12,300: short puts, long delta.
+        assert!(m.plain().contains("\n ETH 1600P 29Jan +12.3k -1,234\n ETH 1600P 29Apr +12.3k -1,234"), "{}", m.plain());
+        assert!(!html.contains('…'), "no name cut: {html}");
+    }
+
+    #[test]
     fn a_position_without_a_day_old_price_reads_n_a_and_drops_the_reconciliation() {
         let pnl = by_key(&[("BTC", "912")]);
         let t = text("14:30", &one(windows("1235", "0", "0")), &[position("BTC", "1"), position("ETH", "-1")], &pnl, &[]);
-        assert!(t.contains(" ETH S n/a"), "{t}");
+        assert!(t.contains(" ETH -100 n/a"), "{t}");
         assert!(!t.contains("closed / other"), "{t}");
     }
 
@@ -783,7 +840,7 @@ mod tests {
             t,
             "PnL summary, 14:30\n24h 30D All\nmain +$1,235 -$4,102 +$18.9k\nowner_s3 +$450 +$1,450 +$1,450\n\
              Value change: owner_s3\n\
-             Open positions:\nmain\n BTC L +$912\n closed / other +$323\nowner_s3\n ETH L n/a"
+             Open positions ($):\nΔ 24h\nmain\n BTC +50.00 +912\n closed / other +323\nowner_s3\n ETH +100 n/a"
         );
     }
 }

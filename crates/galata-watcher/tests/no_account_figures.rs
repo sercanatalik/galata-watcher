@@ -118,7 +118,7 @@ fn no_pnl_summary_names_the_address_or_the_account_value() {
             let p = &p["position"];
             let size: Decimal = p["szi"].as_str().unwrap().parse().unwrap();
             let worth: Decimal = p["positionValue"].as_str().unwrap().parse().unwrap();
-            Position { account: main.clone(), market: p["coin"].as_str().unwrap().into(), size, mark: Some(worth / size.abs()), liquidation: None }
+            Position { account: main.clone(), market: p["coin"].as_str().unwrap().into(), size, mark: Some(worth / size.abs()), liquidation: None, delta: None }
         })
         .collect();
     let value: Decimal = state["marginSummary"]["accountValue"].as_str().unwrap().parse().unwrap();

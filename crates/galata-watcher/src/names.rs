@@ -22,6 +22,13 @@ struct Opt<'a> {
     kind: &'a str,
 }
 
+/// The underlying of a Derive option named as the venue names it
+/// (`ETH-20270129-1600-P` is `ETH`); `None` for anything that is not an
+/// option, a perpetual included.
+pub fn option_underlying(market: &str) -> Option<&str> {
+    Opt::parse(market).map(|o| o.underlying)
+}
+
 impl Opt<'_> {
     fn parse(market: &str) -> Option<Opt<'_>> {
         let mut parts = market.split('-');
@@ -81,6 +88,15 @@ fn short(market: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_options_underlying_is_read_from_its_name() {
+        assert_eq!(option_underlying("ETH-20270129-1600-P"), Some("ETH"));
+        assert_eq!(option_underlying("BTC-20270319-90000-C"), Some("BTC"));
+        for linear in ["ETH-PERP", "HYPE", "xyz:CL"] {
+            assert_eq!(option_underlying(linear), None, "{linear}");
+        }
+    }
 
     fn named(markets: &[&str]) -> Vec<String> {
         let n = names(markets.iter().copied());

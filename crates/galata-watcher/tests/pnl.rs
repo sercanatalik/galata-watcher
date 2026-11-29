@@ -119,13 +119,18 @@ async fn one_hyperliquid_accounts_summary_is_its_stated_windows_once_per_slot() 
     assert_eq!(a.kind, Kind::PnlSummary);
     let lines: Vec<&str> = a.text.lines().collect();
     assert_eq!(
-        &lines[..5],
-        ["PnL summary, 14:00", "24h 30D All", "main -$8,027 +$72.5k +$4.4M", "Open positions:", "main"],
+        &lines[..6],
+        ["PnL summary, 14:00", "24h 30D All", "main -$8,027 +$72.5k +$4.4M", "Open positions ($):", "Δ 24h", "main"],
         "the recorded windows, as the venue states them"
     );
-    // BTC has a price a day ago on the tape; the others do not.
-    assert!(lines[5].starts_with(" BTC S ") && !lines[5].ends_with("n/a"), "{}", a.text);
-    assert_eq!(lines[6], " ETH S n/a");
+    // Both are short: their Δ is negative. BTC has a price a day ago on the
+    // tape; ETH does not.
+    let btc: Vec<&str> = lines[6].split_whitespace().collect();
+    assert!(btc[0] == "BTC" && btc[1].starts_with('-') && btc[2] != "n/a", "{}", a.text);
+    let eth: Vec<&str> = lines[7].split_whitespace().collect();
+    assert!(eth[0] == "ETH" && eth[1].starts_with('-') && eth[2] == "n/a", "{}", a.text);
+    let price_asks = held.lock().unwrap().asked.iter().filter(|q| q.starts_with("/v1/prices")).count();
+    assert_eq!(price_asks, 1, "no option held: the only price ask is the positions' marks");
     assert!(!a.text.contains("closed / other"), "a position without a price drops it");
     // Then the last three trades, one line each.
     let at = lines.iter().position(|l| *l == "Last trades:").expect("a trades section");
@@ -167,9 +172,10 @@ async fn every_watched_account_has_its_windows_and_an_idle_derive_is_left_out() 
     // With no position and no 24h figure it is idle, and left out.
     let a = pnl::run(&m, &paths, NOW).await.unwrap().expect("due").alert;
     let lines: Vec<&str> = a.text.lines().collect();
-    assert_eq!(&lines[..5], ["PnL summary, 14:00", "24h 30D All", "main -$8,027 +$72.5k +$4.4M", "Open positions:", "main"], "{}", a.text);
+    assert_eq!(&lines[..6], ["PnL summary, 14:00", "24h 30D All", "main -$8,027 +$72.5k +$4.4M", "Open positions ($):", "Δ 24h", "main"], "{}", a.text);
     assert!(!a.text.contains("owner_s3") && !a.text.contains("Value change"), "{}", a.text);
-    assert!(lines[5].starts_with(" BTC S -$"), "{}", a.text);
+    let btc: Vec<&str> = lines[6].split_whitespace().collect();
+    assert!(btc[0] == "BTC" && btc[1].starts_with('-') && btc[2].starts_with('-'), "{}", a.text);
     assert_rows_fit(a.html.as_deref().expect("sent as HTML"));
 }
 
@@ -193,9 +199,46 @@ async fn a_hyperliquid_position_opened_today_is_valued_at_its_markets_mark_and_a
     }
     let a = pnl::run(&m, &paths, NOW).await.unwrap().expect("due").alert;
     let cl = a.text.lines().find(|l| l.contains("CL ")).unwrap_or_else(|| panic!("{}", a.text));
-    assert!(cl.ends_with("L -$15.60"), "{cl:?} in\n{}", a.text);
+    // Δ: 120 × 82.92 = 9,950.40; 24h: −15.60.
+    assert!(cl.ends_with(" +9,950 -15.60"), "{cl:?} in\n{}", a.text);
     let eth = a.text.lines().skip_while(|l| *l != "owner_s3").nth(1).unwrap_or_else(|| panic!("{}", a.text));
     assert!(eth.starts_with(" ETH") && eth.ends_with("n/a"), "{eth:?} in\n{}", a.text);
+}
+
+#[tokio::test]
+async fn a_derive_positions_day_pnl_is_from_its_own_recorded_mark_a_day_ago() {
+    let (held, _d, paths, m) = setup(json!({})).await;
+    {
+        let mut h = held.lock().unwrap();
+        // 2 ETH-PERP held since yesterday: marked 3,000 a day ago (recorded
+        // five minutes before the day began), 3,100 now: +200.
+        let then = NOW - DAY - 5 * 60_000;
+        let record = |ticker: &str, mark: &str| support::row("derive-xyz", "owner_s3", then, json!({"ticker": ticker, "amount": "2", "mark_price": mark}));
+        // A later record than the day's start does not count.
+        let late = support::row("derive-xyz", "owner_s3", NOW - DAY + 60_000, json!({"ticker": "ETH-PERP", "amount": "2", "mark_price": "9999"}));
+        h.add_history("derive-xyz", "owner_s3", "position_state", vec![record("ETH-PERP", "3000"), late]);
+        // A short put and a short call held then too, with no record from
+        // then; ETH's Hyperliquid mark is 2,000.
+        h.set_now("derive-xyz", "owner_s3", "position_state", vec![
+            support::row("derive-xyz", "owner_s3", NOW, json!({"ticker": "ETH-PERP", "amount": "2", "mark_price": "3100", "delta": "1"})),
+            support::row("derive-xyz", "owner_s3", NOW, json!({"ticker": "ETH-20270129-1600-P", "amount": "-15", "mark_price": "145", "delta": "-0.4"})),
+            support::row("derive-xyz", "owner_s3", NOW, json!({"ticker": "ETH-20270129-1900-C", "amount": "-20", "mark_price": "70", "delta": "0.3"})),
+        ]);
+        h.prices.insert("ETH".into(), json!({"price": support::seen("2000.5", NOW - 1_000), "mark": support::seen("2000", NOW - 1_000)}));
+    }
+    let a = pnl::run(&m, &paths, NOW).await.unwrap().expect("due").alert;
+    let group: Vec<&str> = a.text.lines().skip_while(|l| *l != "owner_s3").skip(1).take(3).collect();
+    // The perpetual: Δ 2 × 3,100; 24h from its own mark a day ago.
+    assert_eq!(group[0], " ETH +6,200 +200", "{group:?} in\n{}", a.text);
+    // A short put is long delta, a short call short; no record a day ago.
+    assert_eq!(group[1], " ETH 1600P +12.0k n/a", "{group:?} in\n{}", a.text);
+    assert_eq!(group[2], " ETH 1900C -12.0k n/a", "{group:?} in\n{}", a.text);
+    assert_rows_fit(a.html.as_deref().expect("sent as HTML"));
+    // The options' underlying asked once, by itself.
+    let asked = held.lock().unwrap().asked.clone();
+    let tickers = |q: &String| q.strip_prefix("/v1/prices?")?.split('&').find_map(|kv| kv.strip_prefix("tickers=")).map(str::to_string);
+    let underlying_asks = asked.iter().filter_map(tickers).filter(|t| t == "ETH").count();
+    assert_eq!(underlying_asks, 1, "{asked:?}");
 }
 
 /// Every table row of a sent summary fits a phone's line.
