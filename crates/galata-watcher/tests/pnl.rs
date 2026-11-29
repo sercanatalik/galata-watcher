@@ -128,7 +128,10 @@ async fn one_hyperliquid_accounts_summary_is_its_stated_windows_once_per_slot() 
     assert!(!a.text.contains("Closed / other"), "a position without a price drops it");
     // Then the last three trades, one line each.
     let at = lines.iter().position(|l| *l == "Last trades:").expect("a trades section");
-    assert_eq!(lines.len(), at + 4, "{}", a.text);
+    assert_eq!(lines.len(), at + 5, "{}", a.text);
+    // Then the book's risk (add-risk-controls): this galata-markets serves
+    // none, so the summary says so and is still sent.
+    assert_eq!(lines[at + 4], "Book risk unavailable.");
     let html = a.html.as_deref().expect("sent as HTML");
     assert!(html.starts_with("📊 <b>PnL summary, 14:00</b>\n<blockquote><code>"), "{html}");
     assert!(!html.contains("<pre>"), "no copy button over the figures: {html}");

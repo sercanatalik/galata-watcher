@@ -11,6 +11,7 @@ pub mod digest;
 pub mod files;
 pub mod nearliq;
 pub mod pnl;
+pub mod risk;
 pub mod levels;
 pub mod markets;
 pub mod moves;

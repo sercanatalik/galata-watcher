@@ -91,10 +91,25 @@ Last trades
 14:21     BTC B 0.05 @59,300
 13:02     ETH S    2 @3,012
 Thu 09:05 BTC B  0.5 @58,410
+Book risk
+1-day VaR 99%         $1,250
+Gross                $48,211
+Largest      BTC 72% of VaR
 ```
 
 B is a buy and S a sell. Trade times are the time for today, the weekday
 within the last week, and the date before that.
+
+The **book risk** is the whole book's, across every venue, as galata-risk last
+measured it and galata-markets serves it (`/v1/risk`):
+- the 1-day value at risk at 99%;
+- the gross exposure;
+- the factor carrying the largest share of the VaR.
+
+A measurement more than fifteen minutes old says its age. A book that could
+not be measured says why, for example a held market with no daily history.
+When galata-markets has no answer, the line reads "Book risk unavailable."
+None of these stops the summary.
 
 
 A slot is sent within ten minutes of its start or not at all, and never

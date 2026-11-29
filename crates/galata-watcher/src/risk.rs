@@ -1,0 +1,185 @@
+//! **The book's risk, in the PnL summary** (`add-risk-controls`, design D7).
+//!
+//! galata-risk measures the book across every venue and galata-markets serves
+//! the newest measurement at `/v1/risk`. The half-hourly summary asks for it
+//! once and states it: the 1-day VaR at 99%, the gross exposure, and the
+//! factor carrying the largest share of VaR — or that the book could not be
+//! measured and why, or that no answer could be had. Nothing about it stops
+//! the summary.
+
+use rust_decimal::Decimal;
+use rust_decimal::prelude::FromPrimitive;
+use serde_json::Value;
+
+use crate::alert;
+use crate::client::Client;
+use crate::message::{Align, Message, text as words};
+
+/// A measurement older than this is stated with its age.
+pub const STALE_MS: u64 = 15 * 60 * 1000;
+
+/// The book's risk, as the summary states it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum BookRisk {
+    Measured {
+        var_99_usd: f64,
+        gross_usd: Option<f64>,
+        /// The factor with the largest share of VaR, and that share in percent.
+        largest: Option<(String, f64)>,
+        /// Minutes since it was measured, when over [`STALE_MS`].
+        stale_min: Option<u64>,
+    },
+    /// galata-risk could not measure the book: the first reason.
+    Unmeasured { what: String, why: String },
+    /// No risk answer could be had.
+    Unavailable,
+}
+
+/// The book's risk from `/v1/risk`'s answer, read at `now_ms`.
+pub fn read(answer: Option<&Value>, now_ms: u64) -> BookRisk {
+    let Some(m) = answer.map(|a| &a["measurement"]) else {
+        return BookRisk::Unavailable;
+    };
+    if let Some(first) = m["unmeasured"].as_array().and_then(|u| u.first()) {
+        return BookRisk::Unmeasured {
+            what: first["what"].as_str().unwrap_or("the book").to_string(),
+            why: first["why"]
+                .as_str()
+                .unwrap_or("no reason given")
+                .to_string(),
+        };
+    }
+    let Some(var_99_usd) = m["var_99_usd"].as_f64() else {
+        return BookRisk::Unavailable;
+    };
+    let largest = m["factors"].as_array().and_then(|fs| {
+        fs.iter()
+            .filter_map(|f| Some((f["factor"].as_str()?.to_string(), f["share_pct"].as_f64()?)))
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+    });
+    let measured_ms = m["measured_at"]
+        .as_i64()
+        .map(|us| (us / 1000).max(0) as u64);
+    let stale_min = measured_ms.and_then(|ms| {
+        let age = now_ms.saturating_sub(ms);
+        (age > STALE_MS).then_some(age / 60_000)
+    });
+    BookRisk::Measured {
+        var_99_usd,
+        gross_usd: m["gross_usd"].as_f64(),
+        largest,
+        stale_min,
+    }
+}
+
+/// Ask galata-markets once; an error is `Unavailable`, never a failed summary.
+pub async fn fetch(client: &Client, now_ms: u64) -> BookRisk {
+    match client.get_json::<Value>("/v1/risk", &[]).await {
+        Ok(answer) => read(Some(&answer), now_ms),
+        Err(_) => BookRisk::Unavailable,
+    }
+}
+
+fn dollars(v: f64) -> String {
+    Decimal::from_f64(v.abs()).map_or_else(
+        || format!("${v:.0}"),
+        |d| format!("${}", alert::amount(d.round())),
+    )
+}
+
+/// The summary with the book's risk added at its end.
+pub fn with_risk(m: Message, risk: &BookRisk) -> Message {
+    match risk {
+        BookRisk::Measured {
+            var_99_usd,
+            gross_usd,
+            largest,
+            stale_min,
+        } => {
+            let mut rows = vec![vec!["1-day VaR 99%".to_string(), dollars(*var_99_usd)]];
+            if let Some(g) = gross_usd {
+                rows.push(vec!["Gross".into(), dollars(*g)]);
+            }
+            if let Some((factor, share)) = largest {
+                rows.push(vec![
+                    "Largest".into(),
+                    format!("{factor} {share:.0}% of VaR"),
+                ]);
+            }
+            let heading = match stale_min {
+                Some(min) => format!("Book risk, measured {min} min ago"),
+                None => "Book risk".to_string(),
+            };
+            m.heading(heading).table(rows, &[Align::Left, Align::Right])
+        }
+        BookRisk::Unmeasured { what, why } => m.line(vec![words(format!(
+            "Book risk not measured: {what}, {why}."
+        ))]),
+        BookRisk::Unavailable => m.line(vec![words("Book risk unavailable.")]),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    const NOW: u64 = 1_795_900_000_000;
+
+    fn answer(m: Value) -> Value {
+        json!({"position": 7, "measurement": m})
+    }
+
+    #[test]
+    fn a_measured_book() {
+        let a = answer(json!({
+            "measured_at": (NOW - 60_000) * 1000, "var_99_usd": 1250.4, "gross_usd": 48210.75,
+            "unmeasured": [],
+            "factors": [{"factor": "ETH", "share_pct": 27.6}, {"factor": "BTC", "share_pct": 72.4}]
+        }));
+        let r = read(Some(&a), NOW);
+        assert_eq!(
+            r,
+            BookRisk::Measured {
+                var_99_usd: 1250.4,
+                gross_usd: Some(48210.75),
+                largest: Some(("BTC".into(), 72.4)),
+                stale_min: None
+            }
+        );
+        let text = with_risk(Message::new(), &r).plain();
+        assert!(
+            text.contains("1-day VaR 99%") && text.contains("$1,250"),
+            "{text}"
+        );
+        assert!(text.contains("$48,211"), "{text}");
+        assert!(text.contains("BTC 72% of VaR"), "{text}");
+    }
+
+    #[test]
+    fn an_unmeasured_book_names_why() {
+        let a = answer(json!({"measured_at": NOW * 1000, "var_99_usd": null,
+            "unmeasured": [{"what": "NVDA", "why": "no daily history for this factor"}], "factors": []}));
+        let r = read(Some(&a), NOW);
+        let text = with_risk(Message::new(), &r).plain();
+        assert_eq!(
+            text.trim(),
+            "Book risk not measured: NVDA, no daily history for this factor."
+        );
+    }
+
+    #[test]
+    fn no_answer_is_unavailable_and_an_old_one_says_its_age() {
+        assert_eq!(read(None, NOW), BookRisk::Unavailable);
+        assert!(
+            with_risk(Message::new(), &BookRisk::Unavailable)
+                .plain()
+                .contains("Book risk unavailable.")
+        );
+        let old = answer(
+            json!({"measured_at": (NOW - 40 * 60_000) * 1000, "var_99_usd": 10.0, "gross_usd": 100.0, "unmeasured": [], "factors": []}),
+        );
+        let text = with_risk(Message::new(), &read(Some(&old), NOW)).plain();
+        assert!(text.contains("measured 40 min ago"), "{text}");
+    }
+}

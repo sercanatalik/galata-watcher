@@ -324,7 +324,10 @@ pub async fn run(galata: &check::Markets, paths: &Paths, now_ms: u64) -> Result<
         .into_iter()
         .map(|t| (trade_time(t.time_ms, now_ms, &config.digest.zone), t))
         .collect();
-    let body = message(&slot.time, &all_windows, &positions, &pnl, &trades);
+    // The book's risk across every venue (add-risk-controls): asked once,
+    // and an answer that cannot be had is said, never a failed summary.
+    let book_risk = crate::risk::fetch(client, now_ms).await;
+    let body = crate::risk::with_risk(message(&slot.time, &all_windows, &positions, &pnl, &trades), &book_risk);
     Ok(Some(Outcome {
         alert: Alert {
             id: format!("pnl-{}", slot.id),
