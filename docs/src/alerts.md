@@ -51,7 +51,8 @@ event it handled.
 
 ## Daily digest
 
-Once a day at `digest.time` in `digest.zone`: a table of open positions with
+Once a day at `digest.time` in `digest.zone`: a table of open positions,
+grouped under each account's name as in the PnL summary, with
 their dollar risk (`Δ`, as in the PnL summary: a perpetual's size times its
 mark, an option's amount times its delta times its underlying's mark), their
 24-hour PnL, whether a stop-loss (SL) and a take-profit (TP) rest, and
@@ -64,9 +65,10 @@ last digest.
 ```text
 🗓 Daily digest, 2026-11-20
 Open positions
-                Δ    24h  SL  TP   Liq
-BTC  long   +$30.0k  +$120  ✓   ✗   8.2%
-ETH  short  -$12.0k   -$45  ✗   ✓    21%
+           Δ  24h SL TP  Liq
+main
+ BTC +$30.0k +$120 ✓  ✗  8.2%
+ ETH -$12.0k  -$45 ✗  ✓   21%
 ⚠️ No stop-loss: ETH
 Armed call levels: 2
 Alerts since the last digest: 3

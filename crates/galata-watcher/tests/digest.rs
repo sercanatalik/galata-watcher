@@ -42,10 +42,10 @@ async fn a_hyperliquid_positions_distance_to_liquidation_is_measured_from_its_ma
 
     let a = digest::run(&m, &paths, NOW).await.unwrap().expect("the 07:00 digest is due").alert;
     // 3,000 to 2,600 is 13.3% of the mark: a whole percent from 10% up.
-    let eth = a.text.lines().find(|l| l.starts_with("ETH ")).unwrap_or_else(|| panic!("{}", a.text));
+    let eth = a.text.lines().find(|l| l.starts_with(" ETH ")).unwrap_or_else(|| panic!("{}", a.text));
     assert!(eth.ends_with(" 13%"), "{eth:?} in\n{}", a.text);
     // Its dollar risk: 1 × the 3,000 mark.
-    assert!(eth.starts_with("ETH long +$3,000 "), "{eth:?}");
-    let hype = a.text.lines().find(|l| l.starts_with("HYPE ")).unwrap_or_else(|| panic!("{}", a.text));
+    assert!(eth.starts_with(" ETH +$3,000 "), "{eth:?}");
+    let hype = a.text.lines().find(|l| l.starts_with(" HYPE ")).unwrap_or_else(|| panic!("{}", a.text));
     assert!(hype.ends_with(" –"), "no liquidation price: {hype:?}");
 }

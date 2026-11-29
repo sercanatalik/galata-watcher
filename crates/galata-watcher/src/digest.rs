@@ -143,22 +143,35 @@ pub fn message_with(
     if positions.is_empty() {
         m = m.line(vec![words("No open positions.")]);
     } else {
-        let mut rows = vec![vec![String::new(), String::new(), "Δ".into(), "24h".into(), "SL".into(), "TP".into(), "Liq".into()]];
+        // As the PnL summary lays them out: under each account's name, in
+        // the order held, with no long/short column (Δ's sign says it),
+        // one space apart so a phone wraps fewer rows.
+        let names = names::names(positions.iter().map(|p| p.market.as_str()));
+        let mut accounts: Vec<&crate::client::AccountRef> = Vec::new();
         for p in positions {
-            let c = cover.get(&daypnl::key(p));
-            rows.push(vec![
-                label(p, positions),
-                if p.long() { "long" } else { "short" }.into(),
-                daypnl::delta_usd(p, underlying_marks).map_or("n/a".into(), daypnl::usd_short),
-                pnl.get(&daypnl::key(p)).map_or("n/a".into(), |d| usd(*d)),
-                mark(c.is_some_and(|c| c.stop)),
-                mark(c.is_some_and(|c| c.take_profit)),
-                daypnl::liquidation_distance(p, underlying_marks).map_or("–".into(), pct),
-            ]);
+            if !accounts.contains(&&p.account) {
+                accounts.push(&p.account);
+            }
         }
-        m = m.heading("Open positions").table(
+        let mut rows = vec![vec![String::new(), "Δ".into(), "24h".into(), "SL".into(), "TP".into(), "Liq".into()]];
+        for account in accounts {
+            rows.push(vec![account.alias.clone()]);
+            for p in positions.iter().filter(|p| &p.account == account) {
+                let c = cover.get(&daypnl::key(p));
+                rows.push(vec![
+                    format!(" {}", names[&p.market]),
+                    daypnl::delta_usd(p, underlying_marks).map_or("n/a".into(), daypnl::usd_short),
+                    pnl.get(&daypnl::key(p)).map_or("n/a".into(), |d| usd(*d)),
+                    mark(c.is_some_and(|c| c.stop)),
+                    mark(c.is_some_and(|c| c.take_profit)),
+                    daypnl::liquidation_distance(p, underlying_marks).map_or("–".into(), pct),
+                ]);
+            }
+        }
+        m = m.heading("Open positions").table_spaced(
             rows,
-            &[Align::Left, Align::Left, Align::Right, Align::Right, Align::Left, Align::Left, Align::Right],
+            &[Align::Left, Align::Right, Align::Right, Align::Left, Align::Left, Align::Right],
+            1,
         );
         let unstopped: Vec<String> = positions
             .iter()
@@ -337,8 +350,7 @@ mod tests {
             "Daily digest, 2026-11-19\n\
              Open positions:\n\
              Δ 24h SL TP Liq\n\
-             BTC long +$100 +$1,235 ✓ ✗ 20%\n\
-             ETH short -$100 n/a ✗ ✗ 20%\n\
+             main\n BTC +$100 +$1,235 ✓ ✗ 20%\n ETH -$100 n/a ✗ ✗ 20%\n\
              ⚠️ No stop-loss: ETH\n\
              Armed call levels: 2\n\
              Alerts since the last digest: 3 (1 not delivered)"
@@ -361,9 +373,10 @@ mod tests {
             m.html(),
             "🗓 <b>Daily digest, 2026-11-19</b>\n\
              <b>Open positions</b>\n\
-             <blockquote><code>                Δ      24h  SL  TP  Liq</code>\n\
-             <code>BTC  long   +$100  +$1,235  ✓   ✗   20%</code>\n\
-             <code>ETH  short  -$100      n/a  ✗   ✗   20%</code></blockquote>\n\
+             <blockquote><code>         Δ     24h SL TP Liq</code>\n\
+             <code>main</code>\n\
+             <code> BTC +$100 +$1,235 ✓  ✗  20%</code>\n\
+             <code> ETH -$100     n/a ✗  ✗  20%</code></blockquote>\n\
              ⚠️ <b>No stop-loss: ETH</b>\n\
              Armed call levels: 2\n\
              Alerts since the last digest: 3"
@@ -386,30 +399,34 @@ mod tests {
         let put = Position { delta: Some(d("-0.40")), ..position("ETH-20270129-1600-P", "-15", None) };
         let eth = HashMap::from([("ETH".to_string(), d("2000"))]);
         let t = message_with("2026-11-19", std::slice::from_ref(&put), &HashMap::new(), &[], 0, 0, 0, &eth).plain();
-        assert!(t.contains("ETH 1600P short +$12.0k n/a"), "an option named compactly: {t}");
+        assert!(t.contains("\n ETH 1600P +$12.0k n/a"), "an option named compactly, no side: {t}");
         // Without its underlying's price, its Δ is n/a.
         let t = text("2026-11-19", std::slice::from_ref(&put), &HashMap::new(), &[], 0, 0, 0);
-        assert!(t.contains("ETH 1600P short n/a n/a"), "{t}");
+        assert!(t.contains("\n ETH 1600P n/a n/a"), "{t}");
         // Its distance to liquidation is from ETH's price, in whose terms
         // Derive states it: 2,000 to a 1,500 liquidation is 25%.
         let held = Position { liquidation: Some(d("1500")), ..put.clone() };
         let t = message_with("2026-11-19", std::slice::from_ref(&held), &HashMap::new(), &[], 0, 0, 0, &eth).plain();
-        assert!(t.contains("ETH 1600P short +$12.0k n/a ✗ ✗ 25%"), "{t}");
+        assert!(t.contains("\n ETH 1600P +$12.0k n/a ✗ ✗ 25%"), "{t}");
         // Two expiries of one strike: the day tells them apart.
         let other = Position { market: "ETH-20270226-1600-P".into(), ..put.clone() };
         let t = text("2026-11-19", &[put, other], &HashMap::new(), &[], 0, 0, 0);
-        assert!(t.contains("ETH 1600P 29 short") && t.contains("ETH 1600P 26 short"), "{t}");
+        assert!(t.contains("\n ETH 1600P 29 ") && t.contains("\n ETH 1600P 26 "), "{t}");
         assert!(t.contains("No stop-loss: ETH 1600P 29, ETH 1600P 26"), "{t}");
     }
 
     #[test]
-    fn positions_of_two_accounts_are_named_with_their_accounts() {
+    fn positions_are_grouped_under_their_accounts() {
         let mut eth = position("ETH-PERP", "2", None);
         eth.account = crate::client::AccountRef::new("derive-xyz", "owner_s3");
-        let t = text("2026-11-19", &[position("BTC", "1", Some("80")), eth], &btc_pnl(), &[trigger("BTC", "Stop Market")], 0, 0, 0);
-        assert!(t.contains("main BTC long +$100 +$1,235 ✓ ✗ 20%"), "{t}");
-        assert!(t.contains("owner_s3 ETH long +$200 n/a ✗ ✗ –"), "a perpetual named by its underlying: {t}");
-        assert!(t.contains("No stop-loss: owner_s3 ETH"), "{t}");
+        let mut sol = position("SOL", "-3", None);
+        sol.account = eth.account.clone();
+        let t = text("2026-11-19", &[position("BTC", "1", Some("80")), eth, sol], &btc_pnl(), &[trigger("BTC", "Stop Market")], 0, 0, 0);
+        assert!(
+            t.contains("Δ 24h SL TP Liq\nmain\n BTC +$100 +$1,235 ✓ ✗ 20%\nowner_s3\n ETH +$200 n/a ✗ ✗ –\n SOL -$300 n/a ✗ ✗ –\n"),
+            "each account's positions under its name, a perpetual named by its underlying: {t}"
+        );
+        assert!(t.contains("No stop-loss: owner_s3 ETH, owner_s3 SOL"), "named with their accounts on their own line: {t}");
     }
 
     #[test]
