@@ -66,22 +66,18 @@ pub fn delta_usd(p: &Position, underlying_marks: &HashMap<String, Decimal>) -> O
 }
 
 /// [`usd_short`] without its `$`, for a table whose heading says its
-/// figures are dollars: `+12.3k`, `-1,234`, `+71.60`; 6 characters or fewer
+/// figures are dollars: `+12.3k`, `-1,234`, `+72`; 6 characters or fewer
 /// up to 99.9M.
 pub fn short(d: Decimal) -> String {
     usd_short(d).replacen('$', "", 1)
 }
 
-/// Dollars as a person reads them, signed: `+$1,235`, `-$12.40`. Whole
-/// dollars from $100 up.
+/// Dollars as a person reads them, signed and whole: `+$1,235`, `-$12`.
+/// Half a dollar rounds away from zero; less than half reads `+$0`.
 pub fn usd(d: Decimal) -> String {
-    let sign = if d.is_sign_negative() && !d.round_dp(2).is_zero() { "-" } else { "+" };
-    let a = d.abs();
-    if a >= Decimal::ONE_HUNDRED {
-        format!("{sign}${}", alert::amount(a.round()))
-    } else {
-        format!("{sign}${:.2}", a.round_dp(2))
-    }
+    let whole = d.round_dp_with_strategy(0, rust_decimal::RoundingStrategy::MidpointAwayFromZero);
+    let sign = if whole.is_sign_negative() && !whole.is_zero() { "-" } else { "+" };
+    format!("{sign}${}", alert::amount(whole.abs()))
 }
 
 /// A signed dollar amount in 7 characters or fewer up to $99.9M, for the
@@ -145,7 +141,8 @@ mod tests {
     #[test]
     fn short_amounts_change_unit_at_each_bound_and_stay_within_seven() {
         let cases = [
-            ("99.99", "+$99.99"),
+            ("99.99", "+$100"),
+            ("99.4", "+$99"),
             ("100", "+$100"),
             ("9999", "+$9,999"),
             ("9999.6", "+$10.0k"),
@@ -158,9 +155,9 @@ mod tests {
             ("1000000", "+$1.0M"),
             ("1234567", "+$1.2M"),
             ("-4102.2", "-$4,102"),
-            ("-34.94", "-$34.94"),
+            ("-34.94", "-$35"),
             ("-18870", "-$18.9k"),
-            ("0", "+$0.00"),
+            ("0", "+$0"),
         ];
         for (v, want) in cases {
             assert_eq!(usd_short(v.parse().unwrap()), want, "{v}");
@@ -301,7 +298,9 @@ mod tests {
     fn dollars_are_signed_and_rounded() {
         assert_eq!(usd(d("1234.56")), "+$1,235");
         assert_eq!(usd(d("-98765.4")), "-$98,765");
-        assert_eq!(usd(d("12.4")), "+$12.40");
-        assert_eq!(usd(d("-0.004")), "+$0.00");
+        assert_eq!(usd(d("12.4")), "+$12");
+        assert_eq!(usd(d("-15.5")), "-$16", "half a dollar away from zero");
+        assert_eq!(usd(d("-0.49")), "+$0", "less than half: nothing, unsigned");
+        assert_eq!(usd(d("-0.004")), "+$0");
     }
 }

@@ -585,7 +585,7 @@ mod tests {
             ..windows("10", "20", "0")
         };
         let t = text("09:00", &one(w), &[position("BTC", "1")], &HashMap::new(), &[]);
-        assert!(t.contains("main +$10.00 +$20.00 n/a"), "{t}");
+        assert!(t.contains("main +$10 +$20 n/a"), "{t}");
     }
 
     #[test]
@@ -614,13 +614,13 @@ mod tests {
         assert_eq!(
             m.plain(),
             "PnL summary, 14:30\n24h 30D All\nmain +$1,235 -$4,102 +$18.9k\n\
-             Open positions ($):\nΔ 24h\nmain\n BTC +50.00 +912\n ETH -200 -140\n closed / other +463"
+             Open positions ($):\nΔ 24h\nmain\n BTC +50 +912\n ETH -200 -140\n closed / other +463"
         );
         assert!(
             m.html().ends_with(
-                "<b>Open positions ($)</b>\n<blockquote><code>                     Δ  24h</code>\n<code>main</code>\n\
-                 <code> BTC            +50.00 +912</code>\n<code> ETH              -200 -140</code>\n\
-                 <code> closed / other        +463</code></blockquote>"
+                "<b>Open positions ($)</b>\n<blockquote><code>                   Δ  24h</code>\n<code>main</code>\n\
+                 <code> BTC             +50 +912</code>\n<code> ETH            -200 -140</code>\n\
+                 <code> closed / other      +463</code></blockquote>"
             ),
             "{}",
             m.html()
@@ -840,7 +840,7 @@ mod tests {
             t,
             "PnL summary, 14:30\n24h 30D All\nmain +$1,235 -$4,102 +$18.9k\nowner_s3 +$450 +$1,450 +$1,450\n\
              Value change: owner_s3\n\
-             Open positions ($):\nΔ 24h\nmain\n BTC +50.00 +912\n closed / other +323\nowner_s3\n ETH +100 n/a"
+             Open positions ($):\nΔ 24h\nmain\n BTC +50 +912\n closed / other +323\nowner_s3\n ETH +100 n/a"
         );
     }
 }

@@ -199,8 +199,8 @@ async fn a_hyperliquid_position_opened_today_is_valued_at_its_markets_mark_and_a
     }
     let a = pnl::run(&m, &paths, NOW).await.unwrap().expect("due").alert;
     let cl = a.text.lines().find(|l| l.contains("CL ")).unwrap_or_else(|| panic!("{}", a.text));
-    // Δ: 120 × 82.92 = 9,950.40; 24h: −15.60.
-    assert!(cl.ends_with(" +9,950 -15.60"), "{cl:?} in\n{}", a.text);
+    // Δ: 120 × 82.92 = 9,950.40; 24h: −15.60, in whole dollars.
+    assert!(cl.ends_with(" +9,950 -16"), "{cl:?} in\n{}", a.text);
     let eth = a.text.lines().skip_while(|l| *l != "owner_s3").nth(1).unwrap_or_else(|| panic!("{}", a.text));
     assert!(eth.starts_with(" ETH") && eth.ends_with("n/a"), "{eth:?} in\n{}", a.text);
 }
