@@ -65,6 +65,22 @@ pub fn delta_usd(p: &Position, underlying_marks: &HashMap<String, Decimal>) -> O
     }
 }
 
+/// A position's distance to liquidation, in percent of the price it is
+/// measured from. Derive states an option's liquidation price in its
+/// underlying's terms (the underlying's price at which the subaccount would
+/// be liquidated), so an option's is measured from its underlying's price in
+/// `underlying_marks`, never from its premium; anything else's from its own
+/// mark ([`Position::distance_pct`]). `None` when a part is missing.
+pub fn liquidation_distance(p: &Position, underlying_marks: &HashMap<String, Decimal>) -> Option<Decimal> {
+    match names::option_underlying(&p.market) {
+        Some(underlying) => {
+            let (price, liquidation) = (*underlying_marks.get(underlying)?, p.liquidation?);
+            (price > Decimal::ZERO).then(|| (price - liquidation).abs() / price * Decimal::ONE_HUNDRED)
+        }
+        None => p.distance_pct(),
+    }
+}
+
 /// [`usd_short`] without its `$`, for a table whose heading says its
 /// figures are dollars: `+12.3k`, `-1,234`, `+72`; 6 characters or fewer
 /// up to 99.9M.
@@ -292,6 +308,22 @@ mod tests {
         let paid = Funding { account: owner, market: "ETH-PERP".into(), usdc: d("-1.5"), time_ms: 1 };
         assert_eq!(window_pnl(&p, &[], &[paid], Some(d("3000"))), Some(d("198.5")), "funding recorded: counted");
         assert_eq!(window_pnl(&p, &[], &[], Some(d("3000"))), Some(d("200")), "none recorded: the move alone");
+    }
+
+    #[test]
+    fn an_options_distance_to_liquidation_is_measured_from_its_underlying() {
+        // Derive states both in ETH terms: liquidation at ETH 1,875 (a short
+        // call's) or 1,255 (a short put's); ETH at 1,657.
+        let eth = HashMap::from([("ETH".to_string(), d("1657"))]);
+        let call = Position { liquidation: Some(d("1875")), ..option("ETH-20270129-1900-C", "-20", "0.3") };
+        let put = Position { liquidation: Some(d("1255")), ..option("ETH-20270129-1600-P", "-15", "-0.4") };
+        assert_eq!(liquidation_distance(&call, &eth).unwrap().round_dp(1), d("13.2"), "not from its 150 premium");
+        assert_eq!(liquidation_distance(&put, &eth).unwrap().round_dp(1), d("24.3"));
+        assert_eq!(liquidation_distance(&call, &HashMap::new()), None, "no underlying price: none");
+        // A perpetual's is from its own mark, as before.
+        let mut perp = position("ETH", "1");
+        perp.liquidation = Some(d("80"));
+        assert_eq!(liquidation_distance(&perp, &eth), Some(d("20")));
     }
 
     #[test]

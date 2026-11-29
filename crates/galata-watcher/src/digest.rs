@@ -25,6 +25,7 @@ use crate::config::Config;
 use crate::daypnl::{self, day_pnl, usd};
 use crate::files::{self, Paths};
 use crate::message::{Align, Message, bold, text as words};
+use crate::names;
 use crate::source::{self, OpenOrder, Position};
 use crate::state::State;
 use crate::stream::{self, Trigger};
@@ -85,11 +86,15 @@ fn coverage(orders: &[OpenOrder]) -> HashMap<String, Covered> {
     out
 }
 
-/// How a position is named in a table: its market, and its account's alias
-/// when the positions span more than one account.
+/// How a position is named in a table: its market, named compactly as the
+/// PnL summary names it among these positions ([`names::names`]: `ETH` for
+/// `ETH-PERP`, `ETH 1600P` for an option), and its account's alias when the
+/// positions span more than one account.
 pub fn label(p: &Position, positions: &[Position]) -> String {
+    let names = names::names(positions.iter().map(|q| q.market.as_str()));
+    let market = &names[&p.market];
     let accounts: BTreeSet<&str> = positions.iter().map(|q| q.account.alias.as_str()).collect();
-    if accounts.len() > 1 { format!("{} {}", p.account.alias, p.market) } else { p.market.clone() }
+    if accounts.len() > 1 { format!("{} {market}", p.account.alias) } else { market.clone() }
 }
 
 /// A distance in percent, rounded: whole percent from 10% up, one decimal below.
@@ -148,7 +153,7 @@ pub fn message_with(
                 pnl.get(&daypnl::key(p)).map_or("n/a".into(), |d| usd(*d)),
                 mark(c.is_some_and(|c| c.stop)),
                 mark(c.is_some_and(|c| c.take_profit)),
-                p.distance_pct().map_or("–".into(), pct),
+                daypnl::liquidation_distance(p, underlying_marks).map_or("–".into(), pct),
             ]);
         }
         m = m.heading("Open positions").table(
@@ -381,10 +386,20 @@ mod tests {
         let put = Position { delta: Some(d("-0.40")), ..position("ETH-20270129-1600-P", "-15", None) };
         let eth = HashMap::from([("ETH".to_string(), d("2000"))]);
         let t = message_with("2026-11-19", std::slice::from_ref(&put), &HashMap::new(), &[], 0, 0, 0, &eth).plain();
-        assert!(t.contains("ETH-20270129-1600-P short +$12.0k n/a"), "{t}");
+        assert!(t.contains("ETH 1600P short +$12.0k n/a"), "an option named compactly: {t}");
         // Without its underlying's price, its Δ is n/a.
-        let t = text("2026-11-19", &[put], &HashMap::new(), &[], 0, 0, 0);
-        assert!(t.contains("ETH-20270129-1600-P short n/a n/a"), "{t}");
+        let t = text("2026-11-19", std::slice::from_ref(&put), &HashMap::new(), &[], 0, 0, 0);
+        assert!(t.contains("ETH 1600P short n/a n/a"), "{t}");
+        // Its distance to liquidation is from ETH's price, in whose terms
+        // Derive states it: 2,000 to a 1,500 liquidation is 25%.
+        let held = Position { liquidation: Some(d("1500")), ..put.clone() };
+        let t = message_with("2026-11-19", std::slice::from_ref(&held), &HashMap::new(), &[], 0, 0, 0, &eth).plain();
+        assert!(t.contains("ETH 1600P short +$12.0k n/a ✗ ✗ 25%"), "{t}");
+        // Two expiries of one strike: the day tells them apart.
+        let other = Position { market: "ETH-20270226-1600-P".into(), ..put.clone() };
+        let t = text("2026-11-19", &[put, other], &HashMap::new(), &[], 0, 0, 0);
+        assert!(t.contains("ETH 1600P 29 short") && t.contains("ETH 1600P 26 short"), "{t}");
+        assert!(t.contains("No stop-loss: ETH 1600P 29, ETH 1600P 26"), "{t}");
     }
 
     #[test]
@@ -393,8 +408,8 @@ mod tests {
         eth.account = crate::client::AccountRef::new("derive-xyz", "owner_s3");
         let t = text("2026-11-19", &[position("BTC", "1", Some("80")), eth], &btc_pnl(), &[trigger("BTC", "Stop Market")], 0, 0, 0);
         assert!(t.contains("main BTC long +$100 +$1,235 ✓ ✗ 20%"), "{t}");
-        assert!(t.contains("owner_s3 ETH-PERP long +$200 n/a ✗ ✗ –"), "{t}");
-        assert!(t.contains("No stop-loss: owner_s3 ETH-PERP"), "{t}");
+        assert!(t.contains("owner_s3 ETH long +$200 n/a ✗ ✗ –"), "a perpetual named by its underlying: {t}");
+        assert!(t.contains("No stop-loss: owner_s3 ETH"), "{t}");
     }
 
     #[test]

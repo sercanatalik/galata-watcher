@@ -56,7 +56,9 @@ their dollar risk (`Δ`, as in the PnL summary: a perpetual's size times its
 mark, an option's amount times its delta times its underlying's mark), their
 24-hour PnL, whether a stop-loss (SL) and a take-profit (TP) rest, and
 the distance from liquidation; a warning naming every position without a
-stop-loss; the number of armed levels; and how many alerts went since the
+stop-loss; markets are named as in the PnL summary (`ETH`, `ETH 1600P`); an option's
+distance from liquidation is measured from its underlying's price, since
+Derive states its liquidation price in the underlying's terms; the number of armed levels; and how many alerts went since the
 last digest.
 
 ```text
