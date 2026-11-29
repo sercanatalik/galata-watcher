@@ -225,7 +225,7 @@ mod tests {
 
     fn quotes(rows: &[(&str, &str)]) -> HashMap<String, Quote> {
         rows.iter()
-            .map(|(m, p)| ((*m).to_string(), Quote { last: d(p), prev_day: None }))
+            .map(|(m, p)| ((*m).to_string(), Quote { last: d(p), prev_day: None, high: None, low: None }))
             .collect()
     }
 

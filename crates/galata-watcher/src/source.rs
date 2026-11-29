@@ -7,6 +7,7 @@
 //! |---|---|
 //! | [`prices`] | `/v1/prices?venue&tickers[&since]` |
 //! | [`close_at`] | `/v1/candles?…&period=1m&format=json` over the hour before, else `period=1h` |
+//! | [`range`] | `/v1/candles?…&period=1h&format=json` over the window |
 //! | [`positions`], [`open_orders`] | each account's `now` |
 //! | [`fills`], [`funding`], [`pnl_points`] | each account's history of the kind |
 //!
@@ -201,6 +202,34 @@ async fn last_close(client: &Client, market: &str, period: &str, span: u64, at_m
         .filter(|(t, _)| *t <= latest_start_ms)
         .max_by_key(|(t, _)| *t)
         .map(|(_, close)| close))
+}
+
+/// A market's highest high and lowest low over the hour bars from the one
+/// holding `from_ms` to the one holding `to_ms`, the forming hour included:
+/// `(high, low)`. `None` where the tape holds no hour bar then.
+pub async fn range(client: &Client, market: &str, from_ms: u64, to_ms: u64) -> Result<Option<(Decimal, Decimal)>, ClientError> {
+    let query = [
+        ("venue", MARKETS_VENUE.to_string()),
+        ("ticker", ticker_of(market).to_string()),
+        ("period", "1h".to_string()),
+        ("from", ((from_ms - from_ms % HOUR_MS) * 1_000).to_string()),
+        ("to", ((to_ms + 1) * 1_000).to_string()),
+        ("format", "json".to_string()),
+    ];
+    let answer: CandlesAnswer = match client.get_json("/v1/candles", &query).await {
+        Ok(a) => a,
+        // A market the tape does not follow has no range.
+        Err(ClientError::Refused { status: 404, .. }) => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    Ok(high_low(&answer.bars))
+}
+
+/// The highest high and lowest low of `bars`, where any bar states both.
+fn high_low(bars: &[Row]) -> Option<(Decimal, Decimal)> {
+    bars.iter()
+        .filter_map(|b| Some((client::dec(b, "high")?, client::dec(b, "low")?)))
+        .reduce(|(h, l), (bh, bl)| (h.max(bh), l.min(bl)))
 }
 
 /// A bar's start: `start_micros`, or its venue time.
@@ -464,6 +493,21 @@ mod tests {
         // The mark is from 600 s; five minutes on it is fresh, a moment later not.
         assert_eq!(fresh_mark(cl, 600_000 + MARK_FRESH_MS), Some("82.924".parse().unwrap()));
         assert_eq!(fresh_mark(cl, 600_000 + MARK_FRESH_MS + 1), None);
+    }
+
+    #[test]
+    fn a_range_is_the_highest_high_and_lowest_low_of_its_bars() {
+        let bars = |v: serde_json::Value| v.as_array().unwrap().iter().map(|b| b.as_object().unwrap().clone()).collect::<Vec<Row>>();
+        let d = |s: &str| s.parse::<Decimal>().unwrap();
+        let held = bars(json!([
+            {"start_micros": 0, "high": "101.5", "low": "99.0", "close": "100"},
+            {"start_micros": 1, "high": "103.25", "low": "100.5", "close": "103"},
+            {"start_micros": 2, "high": "102", "low": "98.75", "close": "99"},
+            {"start_micros": 3, "close": "99"}
+        ]));
+        assert_eq!(high_low(&held), Some((d("103.25"), d("98.75"))));
+        assert_eq!(high_low(&bars(json!([{"start_micros": 0, "close": "1"}]))), None, "a bar without both is not a range");
+        assert_eq!(high_low(&[]), None);
     }
 
     #[test]

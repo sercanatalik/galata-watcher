@@ -1,5 +1,6 @@
 //! The market update: every ten minutes outside the night, each
-//! watched market's last price and its change over 24 hours.
+//! watched market's last price, its change over 24 hours, and how far it
+//! sits below its 24-hour high and above its 24-hour low.
 //!
 //! The markets are the configuration's `watchlist`, which galata-desk keeps
 //! equal to its own. The lane asks every ten minutes; an update is due
@@ -9,7 +10,7 @@
 //!
 //! It asks galata-markets for market figures only, nothing about any
 //! account: each market's price now from the market window, and a day ago
-//! from the tape. It keeps its own `markets.json`, so it never writes
+//! and its 24-hour range from the tape. It keeps its own `markets.json`, so it never writes
 //! another mode's state.
 
 use std::collections::HashMap;
@@ -55,7 +56,7 @@ fn slot(config: &Config, sent: &Sent, now_ms: u64) -> Option<Slot> {
     slot_due(&config.digest.zone, EVERY_MIN, sent, now_ms)
 }
 
-/// A market's price now and a day ago.
+/// A market's price now, a day ago, and its range over the day.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Quote {
     /// The mid price, or the mark where there is no mid: the "last"
@@ -63,6 +64,10 @@ pub struct Quote {
     pub last: Decimal,
     /// The price 24 hours ago, where the tape holds one.
     pub prev_day: Option<Decimal>,
+    /// The highest and lowest price of the tape's hour bars over the last
+    /// 24 hours, where it holds any.
+    pub high: Option<Decimal>,
+    pub low: Option<Decimal>,
 }
 
 impl Quote {
@@ -71,47 +76,87 @@ impl Quote {
         let then = self.prev_day.filter(|p| !p.is_zero())?;
         Some((self.last - then) / then * Decimal::ONE_HUNDRED)
     }
+
+    /// How far the last is below the 24-hour high, in percent: zero or less.
+    /// The high is never below the last, whatever the bars say.
+    pub fn high_pct(&self) -> Option<Decimal> {
+        let high = self.high?.max(self.last);
+        (!high.is_zero()).then(|| (self.last - high) / high * Decimal::ONE_HUNDRED)
+    }
+
+    /// How far the last is above the 24-hour low, in percent: zero or more.
+    /// The low is never above the last, whatever the bars say.
+    pub fn low_pct(&self) -> Option<Decimal> {
+        let low = self.low?.min(self.last);
+        (!low.is_zero()).then(|| (self.last - low) / low * Decimal::ONE_HUNDRED)
+    }
 }
 
 /// A quote for each of `markets` galata-markets serves, by market: its
 /// price now from the market window, and with `day_ago`, its price 24 hours
-/// before `now_ms` from the tape. A market it does not serve is left out.
+/// before `now_ms` and its range since then, from the tape. A market it
+/// does not serve is left out.
 pub async fn quotes(client: &Client, markets: &[String], day_ago: bool, now_ms: u64) -> Result<HashMap<String, Quote>, ClientError> {
     let prices = source::prices(client, markets, None).await?;
     let mut out = HashMap::new();
     for (market, p) in prices {
         let Some(last) = p.price.map(|s| s.value) else { continue };
-        let prev_day = if day_ago { source::close_at(client, &market, now_ms.saturating_sub(DAY_MS)).await? } else { None };
-        out.insert(market, Quote { last, prev_day });
+        let mut quote = Quote { last, prev_day: None, high: None, low: None };
+        if day_ago {
+            let then = now_ms.saturating_sub(DAY_MS);
+            quote.prev_day = source::close_at(client, &market, then).await?;
+            if let Some((high, low)) = source::range(client, &market, then, now_ms).await? {
+                (quote.high, quote.low) = (Some(high), Some(low));
+            }
+        }
+        out.insert(market, quote);
     }
     Ok(out)
 }
 
-/// A change as a person reads it, signed: `+0.29%`, `-2.33%`.
-pub fn pct(d: Decimal) -> String {
-    let r = d.round_dp(2);
+/// A percentage as a person reads it, signed and to `places`, its unit in
+/// the column's header: `+0.29`, `-2.3`. A zero reads `+`.
+pub fn signed(d: Decimal, places: u32) -> String {
+    let r = d.round_dp(places);
     let sign = if r.is_sign_negative() && !r.is_zero() { "-" } else { "+" };
-    format!("{sign}{:.2}%", r.abs())
+    format!("{sign}{:.*}", places as usize, r.abs())
 }
 
-/// The update: one row per watched market, in the watchlist's order. A
-/// market without a quote, or without a day-old price, reads `n/a` there.
-pub fn message(time: &str, markets: &[String], quotes: &HashMap<String, Quote>) -> Message {
-    let rows = markets
+/// Each market's name in the update: `xyz:NVDA` reads `NVDA`, unless
+/// another watched market would then read the same, when both keep their
+/// full names.
+pub fn display_names(markets: &[String]) -> Vec<String> {
+    let short = |m: &str| m.strip_prefix("xyz:").unwrap_or(m).to_string();
+    markets
         .iter()
         .map(|m| {
-            let quote = quotes.get(m);
-            vec![
-                m.clone(),
-                quote.map_or("n/a".into(), |q| amount(q.last)),
-                quote.and_then(Quote::change_pct).map_or("n/a".into(), pct),
-            ]
+            let s = short(m);
+            let clash = markets.iter().filter(|o| short(o) == s).count() > 1;
+            if clash { m.clone() } else { s }
         })
-        .collect();
+        .collect()
+}
+
+/// The update: a header row, then one row per watched market in the
+/// watchlist's order. A market without a quote reads `n/a` throughout; one
+/// without a day-old price, or without bars over the day, reads `n/a` there.
+pub fn message(time: &str, markets: &[String], quotes: &HashMap<String, Quote>) -> Message {
+    let na = || "n/a".to_string();
+    let header = ["", "last", "24h%", "H%", "L%"].map(String::from).to_vec();
+    let rows = markets.iter().zip(display_names(markets)).map(|(m, name)| {
+        let quote = quotes.get(m);
+        vec![
+            name,
+            quote.map_or_else(na, |q| amount(q.last)),
+            quote.and_then(Quote::change_pct).map_or_else(na, |d| signed(d, 2)),
+            quote.and_then(Quote::high_pct).map_or_else(na, |d| signed(d, 1)),
+            quote.and_then(Quote::low_pct).map_or_else(na, |d| signed(d, 1)),
+        ]
+    });
     Message::new()
         .icon("📈")
         .line(vec![bold(format!("Markets, {time}"))])
-        .table(rows, &[Align::Left, Align::Right, Align::Right])
+        .table(std::iter::once(header).chain(rows).collect(), &[Align::Left, Align::Right, Align::Right, Align::Right, Align::Right])
 }
 
 /// The update's plain text; see [`message`].
@@ -199,6 +244,16 @@ mod tests {
         Quote {
             last: d(last),
             prev_day: prev.map(d),
+            high: None,
+            low: None,
+        }
+    }
+
+    fn ranged(last: &str, prev: Option<&str>, high: &str, low: &str) -> Quote {
+        Quote {
+            high: Some(d(high)),
+            low: Some(d(low)),
+            ..quote(last, prev)
         }
     }
 
@@ -246,36 +301,64 @@ mod tests {
     }
 
     #[test]
-    fn a_change_is_signed_and_to_two_places() {
-        assert_eq!(pct(d("0.2932")), "+0.29%");
-        assert_eq!(pct(d("-2.335")), "-2.34%");
-        assert_eq!(pct(d("-0.004")), "+0.00%");
-        assert_eq!(pct(d("12")), "+12.00%");
+    fn a_change_is_signed_and_to_its_places_without_a_unit() {
+        assert_eq!(signed(d("0.2932"), 2), "+0.29");
+        assert_eq!(signed(d("-2.335"), 2), "-2.34");
+        assert_eq!(signed(d("-0.004"), 2), "+0.00");
+        assert_eq!(signed(d("12"), 2), "+12.00");
+        assert_eq!(signed(d("-0.93"), 1), "-0.9");
+        assert_eq!(signed(d("2.494"), 1), "+2.5");
+        assert_eq!(signed(d("-0.04"), 1), "+0.0");
         assert_eq!(quote("110", Some("100")).change_pct(), Some(d("10")));
         assert_eq!(quote("110", None).change_pct(), None);
         assert_eq!(quote("110", Some("0")).change_pct(), None);
     }
 
     #[test]
-    fn each_watched_market_reads_last_and_change_in_the_watchlists_order() {
+    fn the_range_reads_distance_below_the_high_and_above_the_low() {
+        let btc = ranged("60381.5", Some("59277.0"), "60950.5", "58912.0");
+        assert_eq!(btc.change_pct().map(|x| signed(x, 2)).as_deref(), Some("+1.86"));
+        assert_eq!(btc.high_pct().map(|x| signed(x, 1)).as_deref(), Some("-0.9"));
+        assert_eq!(btc.low_pct().map(|x| signed(x, 1)).as_deref(), Some("+2.5"));
+        // A last past the bars widens the range: never above the high.
+        let above = ranged("60950", None, "60900", "58000");
+        assert_eq!(above.high_pct(), Some(Decimal::ZERO));
+        assert_eq!(above.high_pct().map(|x| signed(x, 1)).as_deref(), Some("+0.0"));
+        let below = ranged("57000", None, "60900", "58000");
+        assert_eq!(below.low_pct(), Some(Decimal::ZERO));
+        assert_eq!(quote("1", None).high_pct(), None, "no bars, no range");
+        assert_eq!(ranged("0", None, "0", "0").high_pct(), None);
+        assert_eq!(ranged("0", None, "0", "0").low_pct(), None);
+    }
+
+    #[test]
+    fn the_xyz_prefix_is_dropped_unless_two_markets_would_read_alike() {
+        let names = |m: &[&str]| display_names(&m.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        assert_eq!(names(&["xyz:NVDA", "BTC"]), ["NVDA", "BTC"]);
+        assert_eq!(names(&["GOLD", "xyz:GOLD", "xyz:CL"]), ["GOLD", "xyz:GOLD", "CL"]);
+    }
+
+    #[test]
+    fn each_watched_market_reads_last_change_and_range_in_the_watchlists_order() {
         let markets: Vec<String> = ["xyz:NVDA", "BTC", "GONE", "NEW"].map(String::from).to_vec();
         let quotes = HashMap::from([
-            ("BTC".to_string(), quote("64798.5", Some("64609.0"))),
-            ("xyz:NVDA".to_string(), quote("157.615", Some("161.37"))),
+            ("BTC".to_string(), ranged("64798.5", Some("64609.0"), "65400", "63900")),
+            ("xyz:NVDA".to_string(), ranged("157.615", Some("161.37"), "162.0", "156.9")),
             ("NEW".to_string(), quote("1.5", None)),
         ]);
         let m = message("14:15", &markets, &quotes);
         assert_eq!(
             m.plain(),
-            "Markets, 14:15\nxyz:NVDA 157.615 -2.33%\nBTC 64,798.5 +0.29%\nGONE n/a n/a\nNEW 1.5 n/a"
+            "Markets, 14:15\nlast 24h% H% L%\nNVDA 157.615 -2.33 -2.7 +0.5\nBTC 64,798.5 +0.29 -0.9 +1.4\nGONE n/a n/a n/a n/a\nNEW 1.5 n/a n/a n/a"
         );
         assert_eq!(
             m.html(),
             "📈 <b>Markets, 14:15</b>\n\
-             <blockquote><code>xyz:NVDA   157.615  -2.33%</code>\n\
-             <code>BTC       64,798.5  +0.29%</code>\n\
-             <code>GONE           n/a     n/a</code>\n\
-             <code>NEW            1.5     n/a</code></blockquote>"
+             <blockquote><code>          last   24h%    H%    L%</code>\n\
+             <code>NVDA   157.615  -2.33  -2.7  +0.5</code>\n\
+             <code>BTC   64,798.5  +0.29  -0.9  +1.4</code>\n\
+             <code>GONE       n/a    n/a   n/a   n/a</code>\n\
+             <code>NEW        1.5    n/a   n/a   n/a</code></blockquote>"
         );
     }
 }

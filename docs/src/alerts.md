@@ -168,20 +168,35 @@ twice, even across a restart. `pnl_summary: false` turns it off.
 ## Market update
 
 Every ten minutes in the digest's time zone, except from 01:00 to
-04:30: each market on the watchlist with its last price and its change over
-24 hours, in the watchlist's order. The watchlist is the shared one,
-galata-markets' `/v1/watchlist`, which galata-desk and capture follow too; its
-Hyperliquid perpetuals are listed, and its options are not.
+04:30: each market on the watchlist with its last price, its change over
+24 hours, and where it sits in its range over the day, in the watchlist's
+order. The watchlist is the shared one, galata-markets' `/v1/watchlist`,
+which galata-desk and capture follow too; its Hyperliquid perpetuals are
+listed, and its options are not.
 
 ```text
 📈 Markets, 14:10
-BTC         64,798.5  +0.29%
-ETH          3,100.5  +3.35%
-xyz:NVDA      157.63  -2.32%
+          last   24h%    H%    L%
+BTC   64,798.5  +0.29  -0.9  +1.4
+ETH    3,100.5  +3.35  -0.2  +4.0
+NVDA    157.63  -2.32  -2.7  +0.5
 ```
 
-A market galata-markets does not serve reads `n/a`, and so does a change
-over 24 hours its tape holds no price for. Like the PnL summary, a slot
+- **24h%** is the change from the price 24 hours ago, to two places.
+- **H%** is how far the last is below its 24-hour high, and **L%** how far
+  above its 24-hour low, to one place: `-0.9` and `+1.4` sit 0.9% under the
+  high and 1.4% over the low; `+0.0` under H% is at the high. The range is
+  the tape's hour bars from the hour holding a day ago to the hour still
+  forming, so it reaches back 24 to 25 hours, and it always includes the
+  last.
+- The header carries the `%`; the figures do not.
+- Markets are named without `xyz:` (`NVDA`), unless two watched markets
+  would then read alike, when both keep their full names. The alert history
+  and galata-desk keep full names.
+
+A market galata-markets does not serve reads `n/a` throughout; a change
+over 24 hours its tape holds no price for reads `n/a`, and so do H% and L%
+for a market the tape holds no hour bars of over the day. Like the PnL summary, a slot
 is sent within ten minutes of its start or not at all, and never twice.
 Nothing is sent while the watchlist is empty, and `market_update: false`
 turns it off.

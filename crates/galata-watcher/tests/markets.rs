@@ -34,8 +34,28 @@ async fn setup(extra: Value) -> Run {
         // A day ago, from the tape's minute bars: the close of the last one
         // that opened at or before then.
         let bar = |start: u64, close: &str| json!({"start_micros": start * 1_000, "close": close});
-        h.candles.insert("BTC".into(), vec![bar(NOW - DAY - 120_000, "64500.0"), bar(NOW - DAY - 60_000, "64609.0"), bar(NOW - DAY + 60_000, "70000")]);
-        h.candles.insert("NVDA".into(), vec![bar(NOW - DAY - 600_000, "161.37")]);
+        // The day's range, from the tape's hour bars: from the hour holding
+        // a day ago to the hour still forming. The hour before is not in it.
+        let hour = |start: u64, high: &str, low: &str| {
+            json!({"start_micros": start * 1_000, "period": "1h", "high": high, "low": low, "close": low})
+        };
+        let first = (NOW - DAY) - (NOW - DAY) % 3_600_000;
+        let forming = NOW - NOW % 3_600_000;
+        h.candles.insert(
+            "BTC".into(),
+            vec![
+                bar(NOW - DAY - 120_000, "64500.0"),
+                bar(NOW - DAY - 60_000, "64609.0"),
+                bar(NOW - DAY + 60_000, "70000"),
+                hour(first - 3_600_000, "99999", "1"),
+                hour(first, "65000", "63900"),
+                hour(forming, "65400", "64700"),
+            ],
+        );
+        h.candles.insert(
+            "NVDA".into(),
+            vec![bar(NOW - DAY - 600_000, "161.37"), hour(first, "162.0", "158"), hour(forming, "158", "156.9")],
+        );
         h.watch(&["xyz:NVDA", "BTC", "DELISTED"]);
     }
     let url = support::serve(held.clone()).await;
@@ -57,14 +77,21 @@ async fn an_update_lists_each_watched_market_once_per_slot() {
     let a = &outcome.alert;
     assert_eq!(a.id, "markets-2026-11-20T14:10");
     assert_eq!(a.kind, Kind::MarketUpdate);
-    assert_eq!(a.text, "Markets, 14:10\nxyz:NVDA 157.63 -2.32%\nBTC 64,798.5 +0.29%\nDELISTED n/a n/a");
+    assert_eq!(
+        a.text,
+        "Markets, 14:10\nlast 24h% H% L%\nNVDA 157.63 -2.32 -2.7 +0.5\nBTC 64,798.5 +0.29 -0.9 +1.4\nDELISTED n/a n/a n/a n/a"
+    );
+    assert_eq!(a.market, "", "the update names no market in the alert history");
     let html = a.html.as_deref().expect("sent as HTML");
-    assert!(html.starts_with("📈 <b>Markets, 14:10</b>\n<blockquote><code>xyz:NVDA"), "{html}");
+    assert!(html.starts_with("📈 <b>Markets, 14:10</b>\n<blockquote><code>"), "{html}");
+    assert!(html.contains("<code>NVDA "), "{html}");
     {
         let h = r.held.lock().unwrap();
         assert_eq!(h.asked_of("/v1/watchlist"), 1, "the shared watchlist, read once");
         assert_eq!(h.asked_of("/v1/prices"), 1, "one question for every market");
-        assert_eq!(h.asked_of("/v1/candles"), 2, "a day-old price for each served market");
+        assert_eq!(h.asked_of("/v1/candles"), 4, "a day-old price and a range for each served market");
+        let ranges = h.asked.iter().filter(|a| a.starts_with("/v1/candles") && a.contains("period=1h")).count();
+        assert_eq!(ranges, 2, "one hour-bar range for each served market: {:?}", h.asked);
         assert_eq!(h.asked_of("/v1/accounts"), 0, "nothing about any account");
         assert!(h.asked[1].contains("tickers=NVDA%2CBTC%2CDELISTED"), "{}", h.asked[1]);
     }
@@ -128,7 +155,8 @@ async fn a_market_with_only_hour_bars_a_day_ago_reads_the_last_hour_closed_by_th
         );
     }
     let outcome = markets::run(&r.markets, &r.paths, NOW).await.unwrap().expect("the 14:10 slot is due");
-    assert_eq!(outcome.alert.text, "Markets, 14:10\nxyz:AMD 424.24 +1.01%");
+    // No hour bar since a day ago states a high and low: no range.
+    assert_eq!(outcome.alert.text, "Markets, 14:10\nlast 24h% H% L%\nAMD 424.24 +1.01 n/a n/a");
     let h = r.held.lock().unwrap();
-    assert_eq!(h.asked_of("/v1/candles"), 2, "the minute bars, then the hours");
+    assert_eq!(h.asked_of("/v1/candles"), 3, "the minute bars, then the hours, then the range");
 }
