@@ -49,6 +49,19 @@ pub struct OptionTotals {
     pub vega_loss_usd: Option<f64>,
     /// The volatility shock the vega loss is stated at, in points.
     pub vega_shock_points: f64,
+    /// The options' greeks in USD, book totals (schema 3, `option-risk`);
+    /// `None` under schemas 1 and 2.
+    pub greeks: Option<UsdGreeks>,
+}
+
+/// The options' delta, gamma per 1% move, vega per volatility point and
+/// theta per day, in USD; each `None` when galata-risk could not state it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UsdGreeks {
+    pub delta: Option<f64>,
+    pub gamma_1pct: Option<f64>,
+    pub vega_point: Option<f64>,
+    pub theta_day: Option<f64>,
 }
 
 /// The options' totals of a schema 2 measurement holding options; `None`
@@ -62,6 +75,15 @@ fn option_totals(m: &Value) -> Option<OptionTotals> {
         gamma_loss_99_usd: o["gamma_loss_99_usd"].as_f64(),
         vega_loss_usd: o["vega_loss_usd"].as_f64(),
         vega_shock_points: o["vega_shock_points"].as_f64()?,
+        greeks: m["option_risk"].as_object().map(|_| {
+            let t = &m["option_risk"]["totals_usd"];
+            UsdGreeks {
+                delta: t["delta"].as_f64(),
+                gamma_1pct: t["gamma_1pct"].as_f64(),
+                vega_point: t["vega_point"].as_f64(),
+                theta_day: t["theta_day"].as_f64(),
+            }
+        }),
     })
 }
 
@@ -141,6 +163,20 @@ pub fn with_risk(m: Message, risk: &BookRisk) -> Message {
                 let or_not = |v: Option<f64>| v.map_or_else(|| "not measured".to_string(), dollars);
                 rows.push(vec!["Gamma 99%".into(), or_not(o.gamma_loss_99_usd)]);
                 rows.push(vec![format!("Vega at +{} vol", o.vega_shock_points), or_not(o.vega_loss_usd)]);
+                // Book totals only: the ladders and each underlying are the
+                // desk's (schema 3, `option-risk`).
+                if let Some(g) = o.greeks {
+                    let signed = |v: Option<f64>| {
+                        v.map_or_else(
+                            || "not measured".to_string(),
+                            |v| if v.round() < 0.0 { format!("-{}", dollars(v)) } else { dollars(v) },
+                        )
+                    };
+                    rows.push(vec!["Opt delta".into(), signed(g.delta)]);
+                    rows.push(vec!["Opt gamma/1%".into(), signed(g.gamma_1pct)]);
+                    rows.push(vec!["Opt vega/vol".into(), signed(g.vega_point)]);
+                    rows.push(vec!["Opt theta/day".into(), signed(g.theta_day)]);
+                }
             }
             let heading = match stale_min {
                 Some(min) => format!("Book risk, measured {min} min ago"),
@@ -224,6 +260,53 @@ mod tests {
         let text = m.plain();
         assert!(text.contains("Largest xyz:A_VER… 99% of VaR"), "{text}");
         assert!(text.contains("1-day VaR 99% $12,345") && text.contains("Gamma 99% not measured"), "{text}");
+    }
+
+    fn schema_3(totals: Value) -> Value {
+        answer(json!({
+            "schema": 3, "measured_at": NOW * 1000, "var_99_usd": 1250.4, "gross_usd": 48210.75,
+            "unmeasured": [], "factors": [{"factor": "ETH", "share_pct": 100.0}],
+            "options": {"gamma_loss_99_usd": 194.77, "vega_loss_usd": 300.0, "vega_shock_points": 5.0,
+                        "underlyings": [{"factor": "ETH"}], "unmeasured": []},
+            "option_risk": {"shocks": [-0.1, 0.0, 0.1], "totals_usd": totals,
+                "underlyings": [{"factor": "ETH", "ladder": {"spot": [1800.0, 2000.0, 2200.0],
+                    "net_delta_usd": [23040.0, 9337.0, -5839.0]}}]}
+        }))
+    }
+
+    #[test]
+    fn a_schema_3_book_holding_options_states_its_usd_greeks_beneath_the_losses() {
+        let a = schema_3(json!({"delta": -1600.0, "gamma_1pct": -800.0, "vega_point": -60.0, "theta_day": 85.0}));
+        let m = with_risk(Message::new(), &read(Some(&a), NOW));
+        let text = m.plain();
+        let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("{s} in {text}"));
+        assert!(at("Vega at +5 vol") < at("Opt delta"), "beneath the option losses: {text}");
+        assert!(text.contains("Opt delta -$1,600"), "{text}");
+        assert!(text.contains("Opt gamma/1% -$800"), "{text}");
+        assert!(text.contains("Opt vega/vol -$60"), "{text}");
+        assert!(text.contains("Opt theta/day $85"), "{text}");
+        assert!(!text.contains("23,040") && !text.contains("5,839"), "no ladder: {text}");
+        let rows: Vec<String> = m.html().lines().filter_map(|l| Some(l.split("<code>").nth(1)?.split("</code>").next()?.to_string())).collect();
+        assert!(rows.iter().all(|r| r.chars().count() <= crate::pnl::WIDTH), "{rows:#?}");
+    }
+
+    #[test]
+    fn a_schema_3_greek_not_measured_says_so() {
+        let a = schema_3(json!({"delta": 24000.0, "gamma_1pct": null, "vega_point": -90.0, "theta_day": 40.0}));
+        let text = with_risk(Message::new(), &read(Some(&a), NOW)).plain();
+        assert!(text.contains("Opt gamma/1% not measured"), "{text}");
+        assert!(text.contains("Opt delta $24,000"), "{text}");
+    }
+
+    #[test]
+    fn a_schema_2_book_holding_options_states_no_greek_line() {
+        let a = answer(json!({
+            "schema": 2, "measured_at": NOW * 1000, "var_99_usd": 10.0, "unmeasured": [], "factors": [],
+            "options": {"gamma_loss_99_usd": 195.0, "vega_loss_usd": 300.0, "vega_shock_points": 5.0,
+                        "underlyings": [{"factor": "ETH"}], "unmeasured": []}}));
+        let text = with_risk(Message::new(), &read(Some(&a), NOW)).plain();
+        assert!(text.contains("Gamma 99%") && text.contains("Vega at +5 vol"), "{text}");
+        assert!(!text.contains("Opt "), "no greek line: {text}");
     }
 
     #[test]
