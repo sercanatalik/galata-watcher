@@ -115,8 +115,8 @@ a value change. Then each open position's
 24-hour PnL, computed as in the digest, a `Closed / other` line that
 makes the positions add up to the 24h figure, and the last three trades
 (fills of one order together, at their average price). It is sent for each slot on
-the hour and the half hour in the digest's time zone, except from 23:00 to
-07:00, within ten minutes of the slot's start or not at all. The last slot
+the hour and the half hour in the digest's time zone, except from 01:00 to
+04:30, within ten minutes of the slot's start or not at all. The last slot
 sent is kept in `pnl.json` on the data volume, so a restart never sends one
 twice. To see one now, outside quiet hours and in a slot's first ten
 minutes:

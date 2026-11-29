@@ -172,7 +172,7 @@ async fn every_watched_account_has_its_windows_and_derives_are_its_value_change(
 async fn nothing_is_asked_when_no_slot_is_due() {
     let (held, _d, paths, m) = setup(json!({})).await;
     held.lock().unwrap().down = true;
-    let quiet = NOW + 10 * 60 * 60 * 1000; // 00:02 in Tokyo
+    let quiet = NOW + 12 * 60 * 60 * 1000; // 02:02 in Tokyo
     assert!(pnl::run(&m, &paths, quiet).await.unwrap().is_none());
     assert!(held.lock().unwrap().asked.is_empty());
 }

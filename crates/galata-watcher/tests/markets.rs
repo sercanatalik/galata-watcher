@@ -83,7 +83,7 @@ async fn an_update_lists_each_watched_market_once_per_slot() {
 async fn nothing_is_asked_when_no_update_is_due() {
     let r = setup(json!({})).await;
     r.held.lock().unwrap().down = true;
-    let quiet = NOW + 10 * 60 * 60 * 1000; // 00:17 in London
+    let quiet = NOW + 12 * 60 * 60 * 1000; // 02:17 in London
     assert!(markets::run(&r.markets, &r.paths, quiet).await.unwrap().is_none());
 
     let r = setup(json!({"market_update": false})).await;

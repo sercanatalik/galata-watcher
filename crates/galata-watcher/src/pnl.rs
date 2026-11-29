@@ -10,7 +10,7 @@
 //!
 //! The lane asks on the hour and the half hour. A summary is due when the
 //! local time (in the digest's zone) is within [`GRACE_MS`] of a slot's
-//! start, the slot is outside [`QUIET_FROM`]..[`QUIET_UNTIL`], and
+//! start, the slot starts outside [`QUIET_FROM`]..[`QUIET_UNTIL`], and
 //! `pnl.json` does not already record it. A slot missed is never sent late.
 //!
 //! It keeps its own `pnl.json`, so it never writes another mode's state.
@@ -34,9 +34,10 @@ use crate::message::{Align, Message, bold, text as words};
 use crate::source::{self, Fill, PnlPoint, Position};
 use crate::stream;
 
-/// Quiet hours, local: no slot starting at or after 23:00 and before 07:00.
-pub const QUIET_FROM: i8 = 23;
-pub const QUIET_UNTIL: i8 = 7;
+/// Quiet hours, local, in minutes after midnight: no slot starting at or
+/// after 01:00 and before 04:30.
+pub const QUIET_FROM: i16 = 60;
+pub const QUIET_UNTIL: i16 = 4 * 60 + 30;
 /// How long after a slot's start it may still be sent.
 pub const GRACE_MS: u64 = 10 * 60 * 1000;
 
@@ -80,14 +81,15 @@ pub fn slot_due(zone: &str, every_min: i8, sent: &Sent, now_ms: u64) -> Option<S
     let tz = TimeZone::get(zone).ok()?;
     let local = Timestamp::from_millisecond(now_ms as i64).ok()?.to_zoned_datetime(tz);
     let (h, m) = (local.hour(), local.minute());
-    if !(QUIET_UNTIL..QUIET_FROM).contains(&h) {
+    let start = m - m % every_min;
+    if (QUIET_FROM..QUIET_UNTIL).contains(&(i16::from(h) * 60 + i16::from(start))) {
         return None;
     }
     let into = (m % every_min) as u64 * 60_000 + local.second() as u64 * 1000 + local.millisecond() as u64;
     if into >= GRACE_MS {
         return None;
     }
-    let time = format!("{h:02}:{:02}", m - m % every_min);
+    let time = format!("{h:02}:{start:02}");
     let id = format!("{}T{time}", local.date());
     (sent.last_slot.as_deref() != Some(id.as_str())).then_some(Slot { id, time })
 }
@@ -433,11 +435,11 @@ mod tests {
         // London is UTC+0 in November.
         let c = cfg("Europe/London");
         let none = Sent::default();
-        assert_eq!(due_id(&c, &none, "2026-11-20T22:30:05Z"), slot("2026-11-20T22:30"), "the last of the evening");
-        assert_eq!(due_id(&c, &none, "2026-11-20T23:00:05Z"), None, "23:00 is quiet");
-        assert_eq!(due_id(&c, &none, "2026-11-20T23:30:05Z"), None, "23:30 is quiet");
-        assert_eq!(due_id(&c, &none, "2026-11-21T06:30:05Z"), None, "06:30 is quiet");
-        assert_eq!(due_id(&c, &none, "2026-11-21T07:00:05Z"), slot("2026-11-21T07:00"), "the first of the morning");
+        assert_eq!(due_id(&c, &none, "2026-11-20T23:30:05Z"), slot("2026-11-20T23:30"), "23:30 is sent");
+        assert_eq!(due_id(&c, &none, "2026-11-21T00:30:05Z"), slot("2026-11-21T00:30"), "the last of the night");
+        assert_eq!(due_id(&c, &none, "2026-11-21T01:00:05Z"), None, "01:00 is quiet");
+        assert_eq!(due_id(&c, &none, "2026-11-21T04:00:05Z"), None, "04:00 is quiet");
+        assert_eq!(due_id(&c, &none, "2026-11-21T04:30:05Z"), slot("2026-11-21T04:30"), "the first of the morning");
         assert_eq!(due(&c, &none, ms("2026-11-20T14:30:05Z")).unwrap().time, "14:30");
     }
 
@@ -475,9 +477,9 @@ mod tests {
         let c = cfg("America/New_York");
         let none = Sent::default();
         assert_eq!(due_id(&c, &none, "2026-11-21T03:30:00Z"), slot("2026-11-20T22:30"));
-        assert_eq!(due_id(&c, &none, "2026-11-21T04:00:00Z"), None, "23:00 in New York");
-        assert_eq!(due_id(&c, &none, "2026-11-20T11:00:00Z"), None, "06:00 in New York");
-        assert_eq!(due_id(&c, &none, "2026-11-20T12:00:00Z"), slot("2026-11-20T07:00"));
+        assert_eq!(due_id(&c, &none, "2026-11-21T06:00:00Z"), None, "01:00 in New York");
+        assert_eq!(due_id(&c, &none, "2026-11-21T09:00:00Z"), None, "04:00 in New York");
+        assert_eq!(due_id(&c, &none, "2026-11-21T09:30:00Z"), slot("2026-11-21T04:30"));
     }
 
     #[test]
