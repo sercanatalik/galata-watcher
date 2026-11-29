@@ -1,4 +1,4 @@
-"""Send the market update. Asked every quarter of an hour.
+"""Send the market update. Asked every ten minutes.
 
 Whether an update is due (a slot just began, outside 23:00 to 07:00 in the
 digest's zone, a market is watched, and none has gone for the slot) is
@@ -14,7 +14,7 @@ from cereyan import Cron, emit_event, flow, task
 from . import _runner
 from ._app import APP
 
-SCHEDULE = Cron("*/15 * * * *", timezone="UTC")
+SCHEDULE = Cron("*/10 * * * *", timezone="UTC")
 
 
 @task(retries=0)

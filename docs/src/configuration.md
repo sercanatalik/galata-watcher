@@ -50,11 +50,11 @@ without an `id` gets one from its market, direction and price.
 or off for every ticker at once. When on, each TP or SL order that fills
 sends one alert, with its size and average price.
 
-**PnL summary.** `pnl_summary` switches the half-hourly PnL summary on or
+**PnL summary.** `pnl_summary` switches the quarter-hourly PnL summary on or
 off; it is on when left out. While it is off no summary is sent, and a slot
 that passed while it was off is not sent later.
 
-**Market update.** The markets the quarter-hourly update lists are the
+**Market update.** The markets the ten-minute update lists are the
 shared watchlist's Hyperliquid perpetuals, in its order, read from
 galata-markets: add or remove them in galata-desk, or through
 galata-markets' `/v1/watchlist`. `market_update` switches the update on or

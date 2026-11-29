@@ -1,4 +1,4 @@
-//! The PnL summary: every half hour outside the night, each watched
+//! The PnL summary: every quarter of an hour outside the night, each watched
 //! account's PnL over rolling 24h, 30D and all-time windows, then each open
 //! position's 24-hour PnL, then the last three trades as a reminder of what
 //! was done.
@@ -8,7 +8,7 @@
 //! recorded value over each window, labelled a value change. All from
 //! galata-markets' history of the account's `pnl_history`.
 //!
-//! The lane asks on the hour and the half hour. A summary is due when the
+//! The lane asks at :00, :15, :30 and :45. A summary is due when the
 //! local time (in the digest's zone) is within [`GRACE_MS`] of a slot's
 //! start, the slot starts outside [`QUIET_FROM`]..[`QUIET_UNTIL`], and
 //! `pnl.json` does not already record it. A slot missed is never sent late.
@@ -40,6 +40,8 @@ pub const QUIET_FROM: i16 = 60;
 pub const QUIET_UNTIL: i16 = 4 * 60 + 30;
 /// How long after a slot's start it may still be sent.
 pub const GRACE_MS: u64 = 10 * 60 * 1000;
+/// A summary is due every this many minutes of the local hour.
+pub const EVERY_MIN: i8 = 15;
 
 /// When the last summary went, by `pnl.json`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -49,7 +51,8 @@ pub struct Sent {
     pub last_ms: Option<u64>,
 }
 
-/// A half-hour slot, local.
+/// A slot, local: a quarter hour for the summary, ten minutes for the
+/// market update.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Slot {
     /// `2026-11-20T14:30`: the alert's id and `pnl.json`'s record.
@@ -70,7 +73,7 @@ pub fn due(config: &Config, sent: &Sent, now_ms: u64) -> Option<Slot> {
     if !config.pnl_summary {
         return None;
     }
-    slot_due(&config.digest.zone, 30, sent, now_ms)
+    slot_due(&config.digest.zone, EVERY_MIN, sent, now_ms)
 }
 
 /// The slot due at `now_ms` for something sent every `every_min` minutes
@@ -471,14 +474,16 @@ mod tests {
     }
 
     #[test]
-    fn slots_fall_on_the_hour_and_half_hour_outside_quiet_hours() {
+    fn slots_fall_every_quarter_hour_outside_quiet_hours() {
         // London is UTC+0 in November.
         let c = cfg("Europe/London");
         let none = Sent::default();
         assert_eq!(due_id(&c, &none, "2026-11-20T23:30:05Z"), slot("2026-11-20T23:30"), "23:30 is sent");
-        assert_eq!(due_id(&c, &none, "2026-11-21T00:30:05Z"), slot("2026-11-21T00:30"), "the last of the night");
+        assert_eq!(due_id(&c, &none, "2026-11-20T14:15:05Z"), slot("2026-11-20T14:15"));
+        assert_eq!(due_id(&c, &none, "2026-11-20T14:45:05Z"), slot("2026-11-20T14:45"));
+        assert_eq!(due_id(&c, &none, "2026-11-21T00:45:05Z"), slot("2026-11-21T00:45"), "the last of the night");
         assert_eq!(due_id(&c, &none, "2026-11-21T01:00:05Z"), None, "01:00 is quiet");
-        assert_eq!(due_id(&c, &none, "2026-11-21T04:00:05Z"), None, "04:00 is quiet");
+        assert_eq!(due_id(&c, &none, "2026-11-21T04:15:05Z"), None, "04:15 is quiet");
         assert_eq!(due_id(&c, &none, "2026-11-21T04:30:05Z"), slot("2026-11-21T04:30"), "the first of the morning");
         assert_eq!(due(&c, &none, ms("2026-11-20T14:30:05Z")).unwrap().time, "14:30");
     }
@@ -499,7 +504,7 @@ mod tests {
             last_ms: Some(0),
         };
         assert_eq!(due_id(&c, &sent, "2026-11-20T14:03:00Z"), None, "already sent");
-        assert_eq!(due_id(&c, &sent, "2026-11-20T14:30:00Z"), slot("2026-11-20T14:30"));
+        assert_eq!(due_id(&c, &sent, "2026-11-20T14:15:00Z"), slot("2026-11-20T14:15"));
     }
 
     #[test]

@@ -71,7 +71,7 @@ A missing digest is the sign that the watcher was down.
 
 ## PnL summary
 
-On the hour and the half hour in the digest's time zone, except from 01:00 to
+At :00, :15, :30 and :45 in the digest's time zone, except from 01:00 to
 04:30: each watched account's PnL over 24h, 30D and all-time windows, each
 open position's 24-hour PnL, a `Closed / other` line that makes the positions
 add up to the 24h figure, and the last three trades as a reminder of what was
@@ -133,14 +133,14 @@ twice, even across a restart. `pnl_summary: false` turns it off.
 
 ## Market update
 
-Every quarter of an hour in the digest's time zone, except from 01:00 to
+Every ten minutes in the digest's time zone, except from 01:00 to
 04:30: each market on the watchlist with its last price and its change over
 24 hours, in the watchlist's order. The watchlist is the shared one,
 galata-markets' `/v1/watchlist`, which galata-desk and capture follow too; its
 Hyperliquid perpetuals are listed, and its options are not.
 
 ```text
-📈 Markets, 14:15
+📈 Markets, 14:10
 BTC         64,798.5  +0.29%
 ETH          3,100.5  +3.35%
 xyz:NVDA      157.63  -2.32%

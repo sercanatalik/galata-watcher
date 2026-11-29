@@ -1,10 +1,10 @@
-//! The market update: every quarter of an hour outside the night, each
+//! The market update: every ten minutes outside the night, each
 //! watched market's last price and its change over 24 hours.
 //!
 //! The markets are the configuration's `watchlist`, which galata-desk keeps
-//! equal to its own. The lane asks every fifteen minutes; an update is due
-//! as the PnL summary is (see [`crate::pnl::slot_due`]), at :00, :15, :30
-//! and :45, and never while the watchlist is empty or the update is
+//! equal to its own. The lane asks every ten minutes; an update is due
+//! as the PnL summary is (see [`crate::pnl::slot_due`]), at :00, :10, :20
+//! and so on, and never while the watchlist is empty or the update is
 //! switched off. A slot missed is never sent late.
 //!
 //! It asks galata-markets for market figures only, nothing about any
@@ -28,7 +28,7 @@ use crate::message::{Align, Message, bold};
 use crate::pnl::{Sent, Slot, slot_due};
 
 /// Minutes between updates.
-pub const EVERY_MIN: i8 = 15;
+pub const EVERY_MIN: i8 = 10;
 
 #[derive(Debug)]
 pub struct Outcome {
@@ -203,36 +203,36 @@ mod tests {
     }
 
     #[test]
-    fn slots_fall_on_every_quarter_hour_outside_quiet_hours() {
+    fn slots_fall_every_ten_minutes_outside_quiet_hours() {
         // London is UTC+0 in November.
         let c = cfg(&["BTC"]);
         let none = Sent::default();
         for (at, slot) in [
             ("2026-11-20T14:00:05Z", "2026-11-20T14:00"),
-            ("2026-11-20T14:15:05Z", "2026-11-20T14:15"),
-            ("2026-11-20T14:30:05Z", "2026-11-20T14:30"),
-            ("2026-11-20T14:45:05Z", "2026-11-20T14:45"),
+            ("2026-11-20T14:10:05Z", "2026-11-20T14:10"),
+            ("2026-11-20T14:20:05Z", "2026-11-20T14:20"),
+            ("2026-11-20T14:50:05Z", "2026-11-20T14:50"),
             ("2026-11-20T23:00:05Z", "2026-11-20T23:00"),
-            ("2026-11-21T00:45:05Z", "2026-11-21T00:45"),
+            ("2026-11-21T00:50:05Z", "2026-11-21T00:50"),
             ("2026-11-21T04:30:05Z", "2026-11-21T04:30"),
         ] {
             assert_eq!(due_id(&c, &none, at).as_deref(), Some(slot), "{at}");
         }
         assert_eq!(due_id(&c, &none, "2026-11-21T01:00:05Z"), None, "01:00 is quiet");
-        assert_eq!(due_id(&c, &none, "2026-11-21T04:15:05Z"), None, "04:15 is quiet");
-        assert_eq!(due(&c, &btc(), &none, ms("2026-11-20T14:47:00Z")).unwrap().time, "14:45");
+        assert_eq!(due_id(&c, &none, "2026-11-21T04:20:05Z"), None, "04:20 is quiet");
+        assert_eq!(due(&c, &btc(), &none, ms("2026-11-20T14:47:00Z")).unwrap().time, "14:40");
     }
 
     #[test]
-    fn a_slot_is_sent_once_and_not_past_its_grace() {
+    fn a_slot_is_sent_once() {
+        // Ten-minute slots never outlast the grace, so none is ever skipped.
         let c = cfg(&["BTC"]);
         let sent = Sent {
-            last_slot: Some("2026-11-20T14:15".into()),
+            last_slot: Some("2026-11-20T14:10".into()),
             last_ms: Some(0),
         };
         assert_eq!(due_id(&c, &sent, "2026-11-20T14:18:00Z"), None, "already sent");
-        assert_eq!(due_id(&c, &sent, "2026-11-20T14:30:00Z").as_deref(), Some("2026-11-20T14:30"));
-        assert_eq!(due_id(&c, &Sent::default(), "2026-11-20T14:26:00Z"), None, "eleven minutes in");
+        assert_eq!(due_id(&c, &sent, "2026-11-20T14:20:00Z").as_deref(), Some("2026-11-20T14:20"));
     }
 
     #[test]

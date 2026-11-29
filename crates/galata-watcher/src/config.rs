@@ -114,10 +114,10 @@ pub struct Config {
     /// set to `false`.
     #[serde(default = "on", deserialize_with = "stop_switch")]
     pub stop_alerts: bool,
-    /// The half-hourly PnL summary. On unless set to `false`.
+    /// The quarter-hourly PnL summary. On unless set to `false`.
     #[serde(default = "on")]
     pub pnl_summary: bool,
-    /// The quarter-hourly market update. On unless set to `false`; nothing
+    /// The ten-minute market update. On unless set to `false`; nothing
     /// is sent while the watchlist is empty. **The watchlist is the shared
     /// one**, read from galata-markets (`dynamic-watchlist-on-bus`); a
     /// `watchlist` an older galata-desk still writes here is accepted and

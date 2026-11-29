@@ -28,9 +28,9 @@ pub enum Kind {
     NearLiquidation,
     Level,
     Digest,
-    /// The half-hourly PnL summary.
+    /// The quarter-hourly PnL summary.
     PnlSummary,
-    /// The quarter-hourly market update: watched markets' prices.
+    /// The ten-minute market update: watched markets' prices.
     MarketUpdate,
     /// Watched markets that moved the set step from their pinned price.
     PriceMove,

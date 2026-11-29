@@ -134,11 +134,11 @@ def a_pnl_summary_not_due_sends_nothing(tools):
     assert tools.calls("galata-notify") == []
 
 
-def the_pnl_summary_runs_on_the_hour_and_half_hour():
+def the_pnl_summary_runs_every_quarter_hour():
     from cereyan import Cron
     from flows.pnl import SCHEDULE
 
-    assert SCHEDULE == Cron("*/30 * * * *", timezone="UTC")
+    assert SCHEDULE == Cron("*/15 * * * *", timezone="UTC")
 
 
 def the_market_update_is_sent_through_the_alert_rule_when_due(tools):
@@ -157,11 +157,11 @@ def a_market_update_not_due_sends_nothing(tools):
     assert tools.calls("galata-notify") == []
 
 
-def the_market_update_runs_every_quarter_hour():
+def the_market_update_runs_every_ten_minutes():
     from cereyan import Cron
     from flows.markets import SCHEDULE
 
-    assert SCHEDULE == Cron("*/15 * * * *", timezone="UTC")
+    assert SCHEDULE == Cron("*/10 * * * *", timezone="UTC")
 
 
 def a_move_alert_is_sent_through_the_alert_rule(tools):

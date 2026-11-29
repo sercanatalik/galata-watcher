@@ -146,7 +146,11 @@ async fn a_summary_in_quiet_hours_exits_3() {
 async fn a_due_summary_prints_one_alert_and_exits_0_then_3() {
     let (_held, url) = markets_for_a_summary().await;
     let dir = data(&url, zoned(&zone_at(12)));
-    let in_grace = now_ms() / 60_000 % 30 < 9;
+    let minute = now_ms() / 60_000 % 15;
+    if minute == 9 {
+        return; // the grace ends within this minute: either outcome is right
+    }
+    let in_grace = minute < 9;
     let (code, out) = poll(&dir, &["--pnl"]);
     if !in_grace {
         assert_eq!((code, out.as_str()), (3, ""), "past the slot's grace");
@@ -209,7 +213,11 @@ async fn a_market_update_in_quiet_hours_or_with_nothing_watched_exits_3() {
 async fn a_due_market_update_prints_one_alert_and_exits_0_then_3() {
     let (_held, url) = markets_for_an_update().await;
     let dir = data(&url, update(&zone_at(12)));
-    let in_grace = now_ms() / 60_000 % 15 < 9;
+    let minute = now_ms() / 60_000 % 10;
+    if minute == 9 {
+        return; // the grace ends within this minute: either outcome is right
+    }
+    let in_grace = minute < 9;
     let (code, out) = poll(&dir, &["--markets"]);
     if !in_grace {
         assert_eq!((code, out.as_str()), (3, ""), "past the slot's grace");

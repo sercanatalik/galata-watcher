@@ -17,9 +17,9 @@ It sends a message when:
 - a price crosses a level you set;
 - a market on the shared watchlist moves 1% (or a step you set) from where it was last pinned.
 
-It also sends a daily digest, every half hour through the day a PnL
-summary that ends with the account's last three trades, and every quarter
-of an hour the last price and 24-hour change of each market on galata-desk's
+It also sends a daily digest, every quarter of an hour through the day a PnL
+summary that ends with the account's last three trades, and every ten minutes
+the last price and 24-hour change of each market on galata-desk's
 watchlist. Messages are
 formatted (bold events, monospaced figures, aligned columns), and fall back
 to plain text if Telegram refuses the formatting.
@@ -80,8 +80,8 @@ start within a minute.
   rule on account.*  --+--> galata-notify --> Telegram
   rule on run.failed x3 / run.completed --> galata-notify --liveness broken|ok
   cron digest time --> flow send-the-digest --> galata-watcher-poll --digest --> galata-notify
-  cron :00 and :30 --> flow send-the-pnl-summary --> galata-watcher-poll --pnl --> galata-notify
-  cron every 15m --> flow send-the-market-update --> galata-watcher-poll --markets --> galata-notify
+  cron every 15m --> flow send-the-pnl-summary --> galata-watcher-poll --pnl --> galata-notify
+  cron every 10m --> flow send-the-market-update --> galata-watcher-poll --markets --> galata-notify
   cron every 5m  --> flow send-move-alerts --> galata-watcher-poll --moves --> galata-notify
   cron 1m  --> flow watch-the-services --> galata-watcher-poll --services --> galata-notify
 ```
@@ -122,8 +122,8 @@ order together at their average price. Markets are named short: `ETH-PERP`
 as `ETH`, a Derive option as `ETH 2400P`, with its expiry's day (`19`) only
 when another expiry of the same strike is shown. Every table row is at most
 32 characters, so none wraps on a phone; a name that would make a row longer
-is cut and ends with `…`. It is sent for each slot on
-the hour and the half hour in the digest's time zone, except from 01:00 to
+is cut and ends with `…`. It is sent for each slot at
+:00, :15, :30 and :45 in the digest's time zone, except from 01:00 to
 04:30, within ten minutes of the slot's start or not at all. The last slot
 sent is kept in `pnl.json` on the data volume, so a restart never sends one
 twice. To see one now, outside quiet hours and in a slot's first ten
@@ -137,7 +137,7 @@ galata-watcher-poll --data var/data --pnl   # exit 3: no slot due
 watchlist — read from galata-markets' `/v1/watchlist` at each update, the one
 list galata-desk and capture follow too —
 with its last price (the mid, or the mark where there is no mid) and its
-change over 24 hours, at :00, :15, :30 and :45, with the PnL summary's quiet
+change over 24 hours, every ten minutes (:00, :10, :20 …), with the PnL summary's quiet
 hours, grace and once-per-slot record (`markets.json`). It asks galata-markets
 for market prices only: each market's price now, and its close a day ago from
 the tape.
@@ -177,7 +177,7 @@ needs no token: galata-markets is on the tailnet only.
 |---|---|
 | `crates/galata-watcher` | Library: config, the galata-markets client, the stream's rules, levels, summaries, message text. Tested against recorded events and a local stand-in for galata-markets. |
 | `crates/galata-watcher-stream` | Follows the account stream and prints each alert as it happens; saves its place once the lane acknowledges it. |
-| `crates/galata-watcher-poll` | One scheduled check: the call levels, printing new alerts, then saving state. `--digest`, `--pnl`, `--markets`, `--moves` and `--services` make the daily digest, the half-hourly PnL summary, the quarter-hourly market update, the five-minute move alerts and the deployment's health instead. |
+| `crates/galata-watcher-poll` | One scheduled check: the call levels, printing new alerts, then saving state. `--digest`, `--pnl`, `--markets`, `--moves` and `--services` make the daily digest, the quarter-hourly PnL summary, the ten-minute market update, the five-minute move alerts and the deployment's health instead. |
 | `crates/galata-notify` | Sends one message to Telegram and records whether it was delivered. |
 | `crates/galata-watcher-api` | Reads and writes the configuration, and lists alerts and health over HTTP. |
 | `lane/` | The [cereyan](https://github.com/sercanatalik/cereyan) project that schedules the checks and turns alerts into messages. It only spawns the binaries above. |
@@ -267,11 +267,11 @@ without an `id` gets one from its market, direction and price.
 or off for every ticker at once. When on, each TP or SL order that fills
 sends one alert, with its size and average price.
 
-**PnL summary.** `pnl_summary` switches the half-hourly PnL summary on or
+**PnL summary.** `pnl_summary` switches the quarter-hourly PnL summary on or
 off; it is on when left out. While it is off no summary is sent, and a slot
 that passed while it was off is not sent later.
 
-**Market update.** The markets the quarter-hourly update lists are the
+**Market update.** The markets the ten-minute update lists are the
 shared watchlist's Hyperliquid perpetuals, in its order, read from
 galata-markets (`dynamic-watchlist-on-bus`): add or remove them in galata-desk,
 or through galata-markets' `/v1/watchlist`. `market_update` switches the

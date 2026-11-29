@@ -13,7 +13,7 @@ It sends a message when:
   of liquidation;
 - a price crosses a level you set.
 
-It also sends a daily digest, a market update every quarter of an hour and, every half hour through the day, a PnL
+It also sends a daily digest, a market update every ten minutes and, every quarter of an hour through the day, a PnL
 summary. See [Alerts and summaries](alerts.md) for what each looks like.
 
 It reads everything from galata-markets

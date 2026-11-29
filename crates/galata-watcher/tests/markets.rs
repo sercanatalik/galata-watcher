@@ -13,7 +13,7 @@ use galata_watcher::pnl::Sent;
 use serde_json::{Value, json};
 use support::{Held, Shared, seen};
 
-/// 14:17 in London on 2026-11-20: inside the 14:15 slot.
+/// 14:17 in London on 2026-11-20: inside the 14:10 slot.
 const NOW: u64 = 1_795_184_220_000;
 const DAY: u64 = 24 * 60 * 60 * 1000;
 
@@ -53,13 +53,13 @@ async fn setup(extra: Value) -> Run {
 async fn an_update_lists_each_watched_market_once_per_slot() {
     let r = setup(json!({})).await;
 
-    let outcome = markets::run(&r.markets, &r.paths, NOW).await.unwrap().expect("the 14:15 slot is due");
+    let outcome = markets::run(&r.markets, &r.paths, NOW).await.unwrap().expect("the 14:10 slot is due");
     let a = &outcome.alert;
-    assert_eq!(a.id, "markets-2026-11-20T14:15");
+    assert_eq!(a.id, "markets-2026-11-20T14:10");
     assert_eq!(a.kind, Kind::MarketUpdate);
-    assert_eq!(a.text, "Markets, 14:15\nxyz:NVDA 157.63 -2.32%\nBTC 64,798.5 +0.29%\nDELISTED n/a n/a");
+    assert_eq!(a.text, "Markets, 14:10\nxyz:NVDA 157.63 -2.32%\nBTC 64,798.5 +0.29%\nDELISTED n/a n/a");
     let html = a.html.as_deref().expect("sent as HTML");
-    assert!(html.starts_with("📈 <b>Markets, 14:15</b>\n<blockquote><code>xyz:NVDA"), "{html}");
+    assert!(html.starts_with("📈 <b>Markets, 14:10</b>\n<blockquote><code>xyz:NVDA"), "{html}");
     {
         let h = r.held.lock().unwrap();
         assert_eq!(h.asked_of("/v1/watchlist"), 1, "the shared watchlist, read once");
@@ -73,7 +73,7 @@ async fn an_update_lists_each_watched_market_once_per_slot() {
     let saved: Vec<Alert> = files::read_lines(&r.paths.alerts()).unwrap();
     assert_eq!(saved, vec![outcome.alert.clone()]);
     let sent: Sent = files::read_json(&r.paths.markets()).unwrap().unwrap();
-    assert_eq!(sent.last_slot.as_deref(), Some("2026-11-20T14:15"));
+    assert_eq!(sent.last_slot.as_deref(), Some("2026-11-20T14:10"));
     assert!(files::read_json::<Sent>(&r.paths.pnl()).unwrap().is_none(), "the PnL summary's record is its own");
 
     assert!(markets::run(&r.markets, &r.paths, NOW + 60_000).await.unwrap().is_none(), "not twice for one slot");
@@ -127,8 +127,8 @@ async fn a_market_with_only_hour_bars_a_day_ago_reads_the_last_hour_closed_by_th
             vec![hour(open_hour - 7_200_000, "400"), hour(open_hour - 3_600_000, "420.00"), hour(open_hour, "999")],
         );
     }
-    let outcome = markets::run(&r.markets, &r.paths, NOW).await.unwrap().expect("the 14:15 slot is due");
-    assert_eq!(outcome.alert.text, "Markets, 14:15\nxyz:AMD 424.24 +1.01%");
+    let outcome = markets::run(&r.markets, &r.paths, NOW).await.unwrap().expect("the 14:10 slot is due");
+    assert_eq!(outcome.alert.text, "Markets, 14:10\nxyz:AMD 424.24 +1.01%");
     let h = r.held.lock().unwrap();
     assert_eq!(h.asked_of("/v1/candles"), 2, "the minute bars, then the hours");
 }

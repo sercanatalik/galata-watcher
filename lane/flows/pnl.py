@@ -1,4 +1,4 @@
-"""Send the PnL summary. Asked on the hour and the half hour.
+"""Send the PnL summary. Asked every quarter of an hour.
 
 Whether a summary is due (a slot just began, outside 23:00 to 07:00 in the
 digest's zone, and none has gone for it) is decided by
@@ -13,7 +13,7 @@ from cereyan import Cron, emit_event, flow, task
 from . import _runner
 from ._app import APP
 
-SCHEDULE = Cron("*/30 * * * *", timezone="UTC")
+SCHEDULE = Cron("*/15 * * * *", timezone="UTC")
 
 
 @task(retries=0)

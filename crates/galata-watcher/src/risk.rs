@@ -1,7 +1,7 @@
 //! **The book's risk, in the PnL summary** (`add-risk-controls`, design D7).
 //!
 //! galata-risk measures the book across every venue and galata-markets serves
-//! the newest measurement at `/v1/risk`. The half-hourly summary asks for it
+//! the newest measurement at `/v1/risk`. The quarter-hourly summary asks for it
 //! once and states it: the 1-day VaR at 99%, the gross exposure, and the
 //! factor carrying the largest share of VaR — or that the book could not be
 //! measured and why, or that no answer could be had. Nothing about it stops
