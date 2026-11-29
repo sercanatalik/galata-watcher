@@ -449,7 +449,7 @@ pub async fn windows(client: &Client, account: &AccountRef, now_ms: u64) -> Resu
 /// Each trade's mark: a held position's where it has one, else a fresh
 /// Hyperliquid mark, asked once for the markets still without one. A Derive
 /// market not held has none.
-async fn with_marks(client: &Client, mut trades: Vec<Trade>, fills: &[Fill], positions: &[Position], now_ms: u64) -> Result<Vec<Trade>, CheckError> {
+pub async fn trade_marks(client: &Client, mut trades: Vec<Trade>, fills: &[Fill], positions: &[Position], now_ms: u64) -> Result<Vec<Trade>, CheckError> {
     for t in trades.iter_mut() {
         t.mark = positions.iter().find(|p| p.market == t.market).and_then(|p| p.mark);
     }
@@ -490,7 +490,7 @@ pub async fn run(galata: &check::Markets, paths: &Paths, now_ms: u64) -> Result<
     let positions = source::with_marks(client, source::positions(client, &accounts).await?, now_ms).await?;
     let pnl = day_pnl(client, &positions, now_ms).await?;
     let underlying_marks = underlying_marks(client, &positions, now_ms).await?;
-    let trades = with_marks(client, last_trades(&fills, LAST_TRADES), &fills, &positions, now_ms).await?;
+    let trades = trade_marks(client, last_trades(&fills, LAST_TRADES), &fills, &positions, now_ms).await?;
     let trades: Vec<(String, Trade)> = trades.into_iter().map(|t| (age(t.time_ms, now_ms), t)).collect();
     // The book's risk across every venue (add-risk-controls): asked once,
     // and an answer that cannot be had is said, never a failed summary.

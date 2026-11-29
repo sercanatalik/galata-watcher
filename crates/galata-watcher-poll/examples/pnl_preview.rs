@@ -45,10 +45,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let positions = source::with_marks(&client, source::positions(&client, &accounts).await?, now).await?;
     let day = day_pnl(&client, &positions, now).await?;
-    let trades: Vec<_> = pnl::last_trades(&fills, LAST_TRADES)
-        .into_iter()
-        .map(|t| (pnl::age(t.time_ms, now), t))
-        .collect();
+    let trades = pnl::trade_marks(&client, pnl::last_trades(&fills, LAST_TRADES), &fills, &positions, now).await?;
+    let trades: Vec<_> = trades.into_iter().map(|t| (pnl::age(t.time_ms, now), t)).collect();
     let time = pnl::trade_time(now, now, &config.digest.zone);
     let underlying = pnl::underlying_marks(&client, &positions, now).await?;
     let m = pnl::message_named(&format!("{time} (test)"), &windows, &positions, &day, &trades, &underlying, &display);
