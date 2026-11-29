@@ -46,7 +46,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Today's local date, as the digest names it once its time has passed.
     let today = digest::due(&config, &Sent::default(), now).unwrap_or_else(|| "today".into());
     let date = format!("{today} (test)");
-    let m = digest::message(&date, &positions, &pnl, &orders, armed, alerts, undelivered);
+    let underlying = galata_watcher::pnl::underlying_marks(&client, &positions, now).await?;
+    let m = digest::message_with(&date, &positions, &pnl, &orders, armed, alerts, undelivered, &underlying);
     println!("{}", if plain { m.plain() } else { m.html() });
     Ok(())
 }

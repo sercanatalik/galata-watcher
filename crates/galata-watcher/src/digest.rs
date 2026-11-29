@@ -101,9 +101,12 @@ fn pct(d: Decimal) -> String {
 /// The digest. `pnl` is each position's 24-hour PNL by [`daypnl::key`]; a
 /// position missing from it reads `n/a`.
 ///
-/// Positions are a table: market, side, 24-hour PnL, whether a stop-loss
-/// and a take-profit rest (`✓` or `✗`), and the distance to liquidation.
+/// Positions are a table: market, side, dollar risk (`Δ`,
+/// [`daypnl::delta_usd`]), 24-hour PnL, whether a stop-loss and a
+/// take-profit rest (`✓` or `✗`), and the distance to liquidation.
 /// Positions without a stop-loss are then named again on a line of their own.
+/// An option's `Δ` needs its underlying's price, which [`message_with`] is
+/// given and this is not.
 pub fn message(
     date: &str,
     positions: &[Position],
@@ -113,18 +116,35 @@ pub fn message(
     alerts: usize,
     undelivered: usize,
 ) -> Message {
+    message_with(date, positions, pnl, orders, armed, alerts, undelivered, &HashMap::new())
+}
+
+/// [`message`], with options' underlyings' prices, by underlying (`ETH`),
+/// for their `Δ`.
+#[allow(clippy::too_many_arguments)]
+pub fn message_with(
+    date: &str,
+    positions: &[Position],
+    pnl: &HashMap<String, Decimal>,
+    orders: &[OpenOrder],
+    armed: usize,
+    alerts: usize,
+    undelivered: usize,
+    underlying_marks: &HashMap<String, Decimal>,
+) -> Message {
     let cover = coverage(orders);
     let mark = |yes: bool| if yes { "✓" } else { "✗" }.to_string();
     let mut m = Message::new().icon("🗓").line(vec![bold(format!("Daily digest, {date}"))]);
     if positions.is_empty() {
         m = m.line(vec![words("No open positions.")]);
     } else {
-        let mut rows = vec![vec![String::new(), String::new(), "24h".into(), "SL".into(), "TP".into(), "Liq".into()]];
+        let mut rows = vec![vec![String::new(), String::new(), "Δ".into(), "24h".into(), "SL".into(), "TP".into(), "Liq".into()]];
         for p in positions {
             let c = cover.get(&daypnl::key(p));
             rows.push(vec![
                 label(p, positions),
                 if p.long() { "long" } else { "short" }.into(),
+                daypnl::delta_usd(p, underlying_marks).map_or("n/a".into(), daypnl::usd_short),
                 pnl.get(&daypnl::key(p)).map_or("n/a".into(), |d| usd(*d)),
                 mark(c.is_some_and(|c| c.stop)),
                 mark(c.is_some_and(|c| c.take_profit)),
@@ -133,7 +153,7 @@ pub fn message(
         }
         m = m.heading("Open positions").table(
             rows,
-            &[Align::Left, Align::Left, Align::Right, Align::Left, Align::Left, Align::Right],
+            &[Align::Left, Align::Left, Align::Right, Align::Right, Align::Left, Align::Left, Align::Right],
         );
         let unstopped: Vec<String> = positions
             .iter()
@@ -200,10 +220,11 @@ pub async fn run(galata: &check::Markets, paths: &Paths, now_ms: u64) -> Result<
     let positions = source::with_marks(client, source::positions(client, &accounts).await?, now_ms).await?;
     let orders = source::open_orders(client, &accounts).await?;
     let pnl = day_pnl(client, &positions, now_ms).await?;
+    let underlying_marks = crate::pnl::underlying_marks(client, &positions, now_ms).await?;
     let armed = config.levels.iter().filter(|l| state.is_armed(l)).count();
     let since = sent.last_ms.unwrap_or(now_ms.saturating_sub(24 * 60 * 60 * 1000));
     let (alerts, undelivered) = counts(paths, since)?;
-    let body = message(&date, &positions, &pnl, &orders, armed, alerts, undelivered);
+    let body = message_with(&date, &positions, &pnl, &orders, armed, alerts, undelivered, &underlying_marks);
     Ok(Some(Outcome {
         alert: Alert {
             id: format!("digest-{date}"),
@@ -310,9 +331,9 @@ mod tests {
             t,
             "Daily digest, 2026-11-19\n\
              Open positions:\n\
-             24h SL TP Liq\n\
-             BTC long +$1,235 ✓ ✗ 20%\n\
-             ETH short n/a ✗ ✗ 20%\n\
+             Δ 24h SL TP Liq\n\
+             BTC long +$100 +$1,235 ✓ ✗ 20%\n\
+             ETH short -$100 n/a ✗ ✗ 20%\n\
              ⚠️ No stop-loss: ETH\n\
              Armed call levels: 2\n\
              Alerts since the last digest: 3 (1 not delivered)"
@@ -335,9 +356,9 @@ mod tests {
             m.html(),
             "🗓 <b>Daily digest, 2026-11-19</b>\n\
              <b>Open positions</b>\n\
-             <blockquote><code>                24h  SL  TP  Liq</code>\n\
-             <code>BTC  long   +$1,235  ✓   ✗   20%</code>\n\
-             <code>ETH  short      n/a  ✗   ✗   20%</code></blockquote>\n\
+             <blockquote><code>                Δ      24h  SL  TP  Liq</code>\n\
+             <code>BTC  long   +$100  +$1,235  ✓   ✗   20%</code>\n\
+             <code>ETH  short  -$100      n/a  ✗   ✗   20%</code></blockquote>\n\
              ⚠️ <b>No stop-loss: ETH</b>\n\
              Armed call levels: 2\n\
              Alerts since the last digest: 3"
@@ -355,12 +376,24 @@ mod tests {
     }
 
     #[test]
+    fn an_options_dollar_risk_is_delta_adjusted_against_its_underlying() {
+        // Short 15 puts with a -0.40 delta, ETH at 2,000: long delta.
+        let put = Position { delta: Some(d("-0.40")), ..position("ETH-20270129-1600-P", "-15", None) };
+        let eth = HashMap::from([("ETH".to_string(), d("2000"))]);
+        let t = message_with("2026-11-19", std::slice::from_ref(&put), &HashMap::new(), &[], 0, 0, 0, &eth).plain();
+        assert!(t.contains("ETH-20270129-1600-P short +$12.0k n/a"), "{t}");
+        // Without its underlying's price, its Δ is n/a.
+        let t = text("2026-11-19", &[put], &HashMap::new(), &[], 0, 0, 0);
+        assert!(t.contains("ETH-20270129-1600-P short n/a n/a"), "{t}");
+    }
+
+    #[test]
     fn positions_of_two_accounts_are_named_with_their_accounts() {
         let mut eth = position("ETH-PERP", "2", None);
         eth.account = crate::client::AccountRef::new("derive-xyz", "owner_s3");
         let t = text("2026-11-19", &[position("BTC", "1", Some("80")), eth], &btc_pnl(), &[trigger("BTC", "Stop Market")], 0, 0, 0);
-        assert!(t.contains("main BTC long +$1,235 ✓ ✗ 20%"), "{t}");
-        assert!(t.contains("owner_s3 ETH-PERP long n/a ✗ ✗ –"), "{t}");
+        assert!(t.contains("main BTC long +$100 +$1,235 ✓ ✗ 20%"), "{t}");
+        assert!(t.contains("owner_s3 ETH-PERP long +$200 n/a ✗ ✗ –"), "{t}");
         assert!(t.contains("No stop-loss: owner_s3 ETH-PERP"), "{t}");
     }
 
