@@ -80,7 +80,7 @@ pub fn slot_due(zone: &str, every_min: i8, sent: &Sent, now_ms: u64) -> Option<S
     let tz = TimeZone::get(zone).ok()?;
     let local = Timestamp::from_millisecond(now_ms as i64).ok()?.to_zoned_datetime(tz);
     let (h, m) = (local.hour(), local.minute());
-    if h >= QUIET_FROM || h < QUIET_UNTIL {
+    if !(QUIET_UNTIL..QUIET_FROM).contains(&h) {
         return None;
     }
     let into = (m % every_min) as u64 * 60_000 + local.second() as u64 * 1000 + local.millisecond() as u64;
