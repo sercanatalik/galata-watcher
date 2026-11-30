@@ -26,7 +26,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 WORKDIR /app/lane
 COPY lane/pyproject.toml lane/uv.lock ./
 RUN uv sync --frozen --no-dev
-COPY lane/lane.toml ./
+COPY lane/lane.toml lane/cereyan.toml ./
 COPY lane/flows ./flows
 COPY --from=build /out/ /usr/local/bin/
 

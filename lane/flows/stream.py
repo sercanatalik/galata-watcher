@@ -11,7 +11,9 @@ before.
 **One run lasts as long as the stream.** The schedule is a restart: due
 every minute, skipped while a run is still going, so a binary that stops is
 started again within a minute and resumes after the last event it handled.
-Exit 3, no ``markets_url`` yet, completes quietly.
+Exit 3, no ``markets_url`` yet, completes quietly. It holds no processor
+(cereyan 3.4): it waits on the stream, and would otherwise keep one of the
+container's four for good.
 """
 
 from __future__ import annotations
@@ -24,7 +26,14 @@ from ._app import APP
 SCHEDULE = Cron("* * * * *", timezone="UTC")
 
 
-@flow(name="watch-the-stream", schedule=SCHEDULE, max_concurrent=1, on_overlap="skip", app=APP)
+@flow(
+    name="watch-the-stream",
+    schedule=SCHEDULE,
+    max_concurrent=1,
+    on_overlap="skip",
+    holds_processor=False,
+    app=APP,
+)
 def watch_the_stream() -> str:
     sent = 0
 

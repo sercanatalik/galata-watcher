@@ -1,0 +1,18 @@
+# cereyan's own settings for the lane (the [paths] the flows read are in
+# lane.toml).
+#
+# **Processors and warm engines.** max_engines caps the runs executing at
+# once and cannot exceed the CPU count (4 in the container). warm_engines
+# caps the engine processes kept ready; each flow module needs one of its
+# own. cereyan's default is one per module but at most twice the CPUs, which
+# is 8 against our 9 modules, so one module would start an engine for every
+# run. Keep warm_engines above the number of flow modules (a lane test holds
+# it there). watch-the-stream holds no processor (holds_processor=False):
+# it waits on the account stream for as long as it runs.
+#
+# cereyan before 3.4 never reaped engines it told to exit and evicted new
+# engines before they ran: with more modules than engines the lane ran
+# nothing and filled the container with zombies (2026-11-30).
+[server]
+max_engines = 4
+warm_engines = 12

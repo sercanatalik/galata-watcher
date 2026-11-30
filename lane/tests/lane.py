@@ -287,3 +287,23 @@ def a_failing_host_check_never_says_the_watcher_is_broken(tools):
         with pytest.raises(_runner.Broken, match="exited 1"):
             watch_the_host()
     assert [c for c in tools.calls("galata-notify") if "--liveness" in c["argv"]] == []
+
+
+def every_flow_has_an_engine_of_its_own_with_room_to_spare():
+    # Fewer warm engines than flow modules and one module starts an engine
+    # for every run (lane/cereyan.toml).
+    import pathlib
+    import tomllib
+
+    lane = pathlib.Path(__file__).resolve().parents[1]
+    modules = [p for p in (lane / "flows").glob("*.py") if "@flow(" in p.read_text()]
+    server = tomllib.loads((lane / "cereyan.toml").read_text())["server"]
+    assert len(modules) >= 9
+    assert server["warm_engines"] >= len(modules) + 2, f"{len(modules)} flow modules, {server['warm_engines']} warm engines"
+    assert server["max_engines"] <= 4, "processors cannot exceed the container's CPUs"
+
+
+def the_stream_holds_no_processor_while_it_waits():
+    from flows.stream import watch_the_stream
+
+    assert getattr(watch_the_stream, "holds_processor", None) is False
