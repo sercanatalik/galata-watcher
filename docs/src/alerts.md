@@ -118,6 +118,10 @@ Gross                $48,211
 Largest      BTC 72% of VaR
 Gamma 99%               $195
 Vega         $300 at +5 vol
+Strategies (- hedges)
+trend            $1,500    150%
+carry             -$500    -50%
+Diversification          $1,000
 ```
 
 In **Last trades ($)** each trade reads its age, its market, its size
@@ -159,6 +163,25 @@ A measurement more than fifteen minutes old says its age. A book that could
 not be measured says why, for example a held market with no daily history.
 When galata-markets has no answer, the line reads "Book risk unavailable."
 None of these stops the summary.
+
+Beneath the book risk, **Strategies** lists the book's strategies as
+galata-risk measured them (`add-strategy-risk-summary`), each strategy summed
+across every account under its name:
+- each strategy's **share of the VaR**, in dollars and as a percentage of
+  it, largest first. The shares add up to the VaR. A negative share hedges
+  the book, and the heading says so with `(- hedges)`;
+- at most five by name; any more are one row, such as `2 more`, with their
+  shares added together;
+- **unattributed**, what no strategy accounts for (a fill between two
+  reads), where there is any;
+- the **diversification**: how much less the VaR is than the strategies'
+  VaRs alone added up.
+
+A long strategy name is shortened with `…`; its figures never are. When
+galata-risk cannot measure a strategy, one line names the first reason
+instead, and no strategy figure is shown. A galata-risk that states no
+strategies leaves the summary as it was. Strategies are reported, never
+alerted on. Each strategy's VaR alone and exposure are in galata-desk.
 
 
 A slot is sent within ten minutes of its start or not at all, and never

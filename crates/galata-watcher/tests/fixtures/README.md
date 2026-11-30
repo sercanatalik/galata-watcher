@@ -15,6 +15,7 @@ fills that shared a hash sharing one.
 | `clearinghouseState.json` | Copied from galata-desk-core's fixtures: a perps state with positions and `liquidationPx`. |
 | `candleSnapshot_BTC.json` | Copied from galata-desk-core's fixtures: BTC candles. |
 | `portfolio.json` | Copied from galata-desk-core's fixtures: an account's PnL and value history for `day`, `week`, `month`, `allTime` and the `perp` versions. |
+| `risk_strategies.json` | **Synthetic**, copied from galata-datawatch's galata-risk golden recording (`valuation_golden.json`, its `measured` book, at the commit that added strategies): a schema 3 measurement carrying the strategies section, as `/v1/risk` answers it. Its book has no strategy, so all of it is `unattributed`. |
 
 ## `stream/`: the account stream's envelopes
 

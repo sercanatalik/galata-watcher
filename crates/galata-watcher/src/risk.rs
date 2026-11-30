@@ -10,6 +10,11 @@
 //! Where the book holds options, a schema 2 measurement (`extend-book-risk`)
 //! adds the options' gamma loss at 99% and vega loss with its shock, as book
 //! totals; the per-ticker breakdown is the desk's, never the summary's.
+//!
+//! Where the measurement states the book's strategies (`add-strategy-risk`),
+//! a table beneath the book risk lists each one's share of the VaR, a hedge's
+//! negative, with `unattributed` and the diversification
+//! (`add-strategy-risk-summary`): reported, never alerted on.
 
 use rust_decimal::Decimal;
 use rust_decimal::prelude::FromPrimitive;
@@ -34,11 +39,90 @@ pub enum BookRisk {
         stale_min: Option<u64>,
         /// The options' totals, when the book holds options (schema 2).
         options: Option<OptionTotals>,
+        /// The book's strategies, as galata-risk states them.
+        strategies: Strategies,
     },
     /// galata-risk could not measure the book: the first reason.
     Unmeasured { what: String, why: String },
     /// No risk answer could be had.
     Unavailable,
+}
+
+/// At most this many strategies are named; the rest are one row.
+pub const STRATEGIES_NAMED: usize = 5;
+
+/// One row of the strategies table: a name and its share of the VaR, in USD
+/// and in percent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StrategyShare {
+    pub name: String,
+    pub share_usd: f64,
+    pub share_pct: f64,
+}
+
+/// The book's strategies, as the summary states them.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum Strategies {
+    /// The measurement states none: nothing is added to the summary.
+    #[default]
+    Absent,
+    /// Each strategy, largest absolute share first: at most
+    /// [`STRATEGIES_NAMED`] by name, then the rest summed as `N more`, then
+    /// `unattributed` where any; and the diversification.
+    Listed {
+        rows: Vec<StrategyShare>,
+        diversification_usd: Option<f64>,
+    },
+    /// galata-risk could not measure them: the first reason.
+    Unmeasured { what: String, why: String },
+}
+
+/// The strategies of a measured book (`add-strategy-risk-summary`, D3, D4).
+fn strategies(m: &Value) -> Strategies {
+    if let Some(first) = m["strategies_unmeasured"].as_array().and_then(|u| u.first()) {
+        return Strategies::Unmeasured {
+            what: first["what"].as_str().unwrap_or("a strategy").to_string(),
+            why: first["why"].as_str().unwrap_or("no reason given").to_string(),
+        };
+    }
+    let share = |r: &Value| -> Option<StrategyShare> {
+        Some(StrategyShare {
+            name: r["strategy"].as_str()?.to_string(),
+            share_usd: r["var_share_usd"].as_f64()?,
+            share_pct: r["share_pct"].as_f64()?,
+        })
+    };
+    let mut named: Vec<StrategyShare> = m["strategies"]
+        .as_array()
+        .map(|rows| rows.iter().filter_map(share).collect())
+        .unwrap_or_default();
+    let unattributed = share(&m["unattributed"]);
+    if named.is_empty() && unattributed.is_none() {
+        return Strategies::Absent;
+    }
+    named.sort_by(|a, b| {
+        b.share_usd
+            .abs()
+            .total_cmp(&a.share_usd.abs())
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    let mut rows: Vec<StrategyShare> = named.iter().take(STRATEGIES_NAMED).cloned().collect();
+    let rest = &named[rows.len()..];
+    if !rest.is_empty() {
+        rows.push(StrategyShare {
+            name: format!("{} more", rest.len()),
+            share_usd: rest.iter().map(|r| r.share_usd).sum(),
+            share_pct: rest.iter().map(|r| r.share_pct).sum(),
+        });
+    }
+    rows.extend(unattributed.map(|u| StrategyShare {
+        name: "unattributed".into(),
+        ..u
+    }));
+    Strategies::Listed {
+        rows,
+        diversification_usd: m["diversification_usd"].as_f64(),
+    }
 }
 
 /// The options' book totals, each `None` when galata-risk could not
@@ -122,6 +206,7 @@ pub fn read(answer: Option<&Value>, now_ms: u64) -> BookRisk {
         largest,
         stale_min,
         options: option_totals(m),
+        strategies: strategies(m),
     }
 }
 
@@ -140,6 +225,51 @@ fn dollars(v: f64) -> String {
     )
 }
 
+/// A share of the VaR in USD, signed.
+fn signed_dollars(v: f64) -> String {
+    if v.round() < 0.0 {
+        format!("-{}", dollars(v))
+    } else {
+        dollars(v)
+    }
+}
+
+/// A percentage of the VaR, whole, signed, never `-0%`.
+fn percent(v: f64) -> String {
+    let p = v.round();
+    if p == 0.0 { "0%".into() } else { format!("{p:.0}%") }
+}
+
+/// **The book's strategies beneath its risk** (`add-strategy-risk-summary`,
+/// D1, D2): a three-column table fitted to the summary's width, its names
+/// shortened and its figures never; or why they are not measured; or
+/// nothing.
+fn with_strategies(m: Message, strategies: &Strategies) -> Message {
+    match strategies {
+        Strategies::Absent => m,
+        Strategies::Unmeasured { what, why } => m.line(vec![words(format!(
+            "Strategies not measured: {what}, {why}."
+        ))]),
+        Strategies::Listed { rows, diversification_usd } => {
+            let mut table: Vec<Vec<String>> = rows
+                .iter()
+                .map(|r| vec![r.name.clone(), signed_dollars(r.share_usd), percent(r.share_pct)])
+                .collect();
+            if let Some(d) = diversification_usd {
+                table.push(vec!["Diversification".into(), String::new(), dollars(*d)]);
+            }
+            // A negative share hedges the book: said once, on the heading.
+            let heading = if rows.iter().any(|r| r.share_usd.round() < 0.0) {
+                "Strategies (- hedges)"
+            } else {
+                "Strategies"
+            };
+            let fit = Fit { width: crate::pnl::WIDTH, shrink: 0 };
+            m.heading(heading).table_fit(table, &[Align::Left, Align::Right, Align::Right], 2, fit)
+        }
+    }
+}
+
 /// The summary with the book's risk added at its end.
 pub fn with_risk(m: Message, risk: &BookRisk) -> Message {
     match risk {
@@ -149,6 +279,7 @@ pub fn with_risk(m: Message, risk: &BookRisk) -> Message {
             largest,
             stale_min,
             options,
+            strategies,
         } => {
             let mut rows = vec![vec!["1-day VaR 99%".to_string(), dollars(*var_99_usd)]];
             if let Some(g) = gross_usd {
@@ -183,7 +314,8 @@ pub fn with_risk(m: Message, risk: &BookRisk) -> Message {
                 None => "Book risk".to_string(),
             };
             let fit = Fit { width: crate::pnl::WIDTH, shrink: 0 };
-            m.heading(heading).table_fit(rows, &[Align::Left, Align::Right], 2, fit)
+            let m = m.heading(heading).table_fit(rows, &[Align::Left, Align::Right], 2, fit);
+            with_strategies(m, strategies)
         }
         BookRisk::Unmeasured { what, why } => m.line(vec![words(format!(
             "Book risk not measured: {what}, {why}."
@@ -219,6 +351,7 @@ mod tests {
                 largest: Some(("BTC".into(), 72.4)),
                 stale_min: None,
                 options: None,
+                strategies: Strategies::Absent,
             }
         );
         let text = with_risk(Message::new(), &r).plain();
@@ -362,5 +495,139 @@ mod tests {
         );
         let text = with_risk(Message::new(), &read(Some(&old), NOW)).plain();
         assert!(text.contains("measured 40 min ago"), "{text}");
+    }
+
+    // ---- add-strategy-risk-summary ---------------------------------------------
+
+    /// A measured book of VaR 1,000 with `section` merged in.
+    fn with_section(section: Value) -> Value {
+        let mut m = json!({
+            "schema": 3, "measured_at": NOW * 1000, "var_99_usd": 1000.0, "gross_usd": 80000.0,
+            "unmeasured": [], "factors": [{"factor": "BTC", "share_pct": 100.0}]
+        });
+        for (k, v) in section.as_object().unwrap() {
+            m[k] = v.clone();
+        }
+        answer(m)
+    }
+
+    fn strategy(name: &str, share: f64) -> Value {
+        json!({"strategy": name, "exposure_usd": {"BTC": share * 40.0}, "var_alone_usd": share.abs(),
+               "var_share_usd": share, "share_pct": share / 10.0})
+    }
+
+    /// Each row of each table, as sent.
+    fn rows_of(m: &Message) -> Vec<String> {
+        m.html()
+            .lines()
+            .filter_map(|l| Some(l.split("<code>").nth(1)?.split("</code>").next()?.to_string()))
+            .collect()
+    }
+
+    #[test]
+    fn two_strategies_one_hedging() {
+        let a = with_section(json!({
+            "strategies": [strategy("carry", -500.0), strategy("trend", 1500.0)],
+            "unattributed": null, "diversification_usd": 1000.0, "strategies_unmeasured": []}));
+        let r = read(Some(&a), NOW);
+        let BookRisk::Measured { strategies: Strategies::Listed { rows, diversification_usd }, .. } = &r else {
+            panic!("{r:?}")
+        };
+        let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["trend", "carry"], "largest absolute share first");
+        assert_eq!(*diversification_usd, Some(1000.0));
+        let m = with_risk(Message::new(), &r);
+        let text = m.plain();
+        let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("{s} in {text}"));
+        assert!(at("1-day VaR 99%") < at("Strategies (- hedges)"), "beneath the book risk: {text}");
+        assert!(text.contains("trend $1,500 150%"), "{text}");
+        assert!(text.contains("carry -$500 -50%"), "{text}");
+        assert!(text.contains("Diversification $1,000"), "{text}");
+        assert!(rows_of(&m).iter().all(|r| r.chars().count() <= crate::pnl::WIDTH), "{:#?}", rows_of(&m));
+    }
+
+    #[test]
+    fn no_hedge_no_legend_and_unattributed_comes_last() {
+        let a = with_section(json!({
+            "strategies": [strategy("trend", 960.0)],
+            "unattributed": {"strategy": "unattributed", "exposure_usd": {"BTC": 1600.0},
+                             "var_alone_usd": 40.0, "var_share_usd": 40.0, "share_pct": 4.0},
+            "diversification_usd": 0.0, "strategies_unmeasured": []}));
+        let text = with_risk(Message::new(), &read(Some(&a), NOW)).plain();
+        assert!(text.contains("Strategies:") && !text.contains("hedges"), "{text}");
+        let at = |s: &str| text.find(s).unwrap_or_else(|| panic!("{s} in {text}"));
+        assert!(at("trend $960 96%") < at("unattributed $40 4%"), "{text}");
+        assert!(text.contains("Diversification $0"), "{text}");
+    }
+
+    #[test]
+    fn past_five_the_rest_are_one_row_summed() {
+        let names = ["a", "b", "c", "d", "e", "f", "g"];
+        let shares = [300.0, -250.0, 200.0, 150.0, 120.0, 20.0, 10.0];
+        let list: Vec<Value> = names.iter().zip(shares).map(|(n, s)| strategy(n, s)).collect();
+        let a = with_section(json!({"strategies": list, "unattributed": null,
+            "diversification_usd": 500.0, "strategies_unmeasured": []}));
+        let r = read(Some(&a), NOW);
+        let BookRisk::Measured { strategies: Strategies::Listed { rows, .. }, .. } = &r else { panic!() };
+        let names: Vec<&str> = rows.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, ["a", "b", "c", "d", "e", "2 more"]);
+        assert_eq!(rows[5].share_usd, 30.0);
+        assert!(with_risk(Message::new(), &r).plain().contains("2 more $30 3%"));
+    }
+
+    #[test]
+    fn a_long_name_is_cut_and_its_figures_kept_whole() {
+        let a = with_section(json!({
+            "strategies": [strategy("basis-carry-hyperliquid-vs-derive", -123456.0), strategy("x", 124456.0)],
+            "unattributed": null, "diversification_usd": 1.0, "strategies_unmeasured": []}));
+        let m = with_risk(Message::new(), &read(Some(&a), NOW));
+        let rows = rows_of(&m);
+        let long = rows.iter().find(|r| r.contains("-$123,456")).expect("the long row");
+        assert_eq!(long.chars().count(), crate::pnl::WIDTH, "{long:?}");
+        assert!(long.starts_with("basis-carry") && long.contains('…'), "{long:?}");
+        assert!(long.ends_with("-12346%"), "{long:?}");
+        assert!(rows.iter().all(|r| r.chars().count() <= crate::pnl::WIDTH), "{rows:#?}");
+    }
+
+    #[test]
+    fn an_unmeasured_strategy_is_one_line_and_no_figure() {
+        let a = with_section(json!({"strategies": [], "unattributed": null, "diversification_usd": null,
+            "strategies_unmeasured": [
+                {"what": "derive-xyz/s1 ETH-20261225-2000-C", "why": "its venue states no delta for it"},
+                {"what": "hyperliquid/main PURR", "why": "no price for its factor PURR"}]}));
+        let r = read(Some(&a), NOW);
+        let text = with_risk(Message::new(), &r).plain();
+        assert!(
+            text.trim_end().ends_with(
+                "Strategies not measured: derive-xyz/s1 ETH-20261225-2000-C, its venue states no delta for it."
+            ),
+            "{text}"
+        );
+        assert!(!text.contains("Strategies:") && !text.contains("Diversification"), "{text}");
+    }
+
+    #[test]
+    fn a_measurement_without_strategies_reads_as_before() {
+        let without = with_section(json!({}));
+        let empty = with_section(json!({"strategies": [], "unattributed": null,
+            "diversification_usd": null, "strategies_unmeasured": []}));
+        let before = with_risk(Message::new(), &read(Some(&without), NOW));
+        assert_eq!(with_risk(Message::new(), &read(Some(&empty), NOW)), before);
+        assert!(!before.plain().contains("Strategies"), "{}", before.plain());
+        // galata-risk's own recording, with and without its section.
+        let recorded: Value = serde_json::from_str(include_str!("../tests/fixtures/risk_strategies.json")).unwrap();
+        let mut stripped = recorded.clone();
+        for key in ["strategies", "unattributed", "diversification_usd", "strategies_unmeasured"] {
+            stripped["measurement"].as_object_mut().unwrap().remove(key);
+        }
+        let r = read(Some(&recorded), NOW);
+        let BookRisk::Measured { strategies, .. } = &r else { panic!("{r:?}") };
+        assert!(matches!(strategies, Strategies::Listed { rows, .. } if rows.len() == 1 && rows[0].name == "unattributed"));
+        let s = read(Some(&stripped), NOW);
+        assert!(matches!(&s, BookRisk::Measured { strategies: Strategies::Absent, .. }));
+        let shown = with_risk(Message::new(), &r).plain();
+        let as_before = with_risk(Message::new(), &s).plain();
+        assert!(shown.starts_with(as_before.trim_end()), "the book risk unchanged:\n{shown}\n---\n{as_before}");
+        assert!(shown.contains("unattributed"), "{shown}");
     }
 }
