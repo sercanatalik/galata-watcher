@@ -18,6 +18,9 @@
   cron every 10m --> flow send-the-market-update --> galata-watcher-poll --markets --> galata-notify
   cron every 5m  --> flow send-move-alerts --> galata-watcher-poll --moves --> galata-notify
   cron 1m  --> flow watch-the-services --> galata-watcher-poll --services --> galata-notify
+  cron every 5m  --> flow watch-the-host --> galata-watcher-poll --host --> galata-notify
+    (reads var/data/host-snapshot.json, written natively by launchd every 5m:
+     scripts/host-snapshot.sh, since the lane's container sees only its VM)
 ```
 
 **Alerts from the account stream.** `galata-watcher-stream` holds
@@ -112,7 +115,7 @@ needs no token: galata-markets is on the tailnet only.
 |---|---|
 | `crates/galata-watcher` | Library: config, the galata-markets client, the stream's rules, levels, summaries, message text. Tested against recorded events and a local stand-in for galata-markets. |
 | `crates/galata-watcher-stream` | Follows the account stream and prints each alert as it happens; saves its place once the lane acknowledges it. |
-| `crates/galata-watcher-poll` | One scheduled check: the call levels and Hyperliquid positions near liquidation, printing new alerts, then saving state. `--digest`, `--pnl`, `--markets`, `--moves` and `--services` make the daily digest, the quarter-hourly PnL summary, the ten-minute market update, the five-minute move alerts and the deployment's health instead. |
+| `crates/galata-watcher-poll` | One scheduled check: the call levels and Hyperliquid positions near liquidation, printing new alerts, then saving state. `--digest`, `--pnl`, `--markets`, `--moves`, `--services` and `--host` make the daily digest, the quarter-hourly PnL summary, the ten-minute market update, the five-minute move alerts, the deployment's health and the host's instead. |
 | `crates/galata-notify` | Sends one message to Telegram and records whether it was delivered. |
 | `crates/galata-watcher-api` | Reads and writes the configuration, and lists alerts and health over HTTP. |
 | `lane/` | The [cereyan](https://github.com/sercanatalik/cereyan) project that schedules the checks and turns alerts into messages. It only spawns the binaries above. |

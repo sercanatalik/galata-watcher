@@ -12,7 +12,7 @@ Every message goes to the Telegram chat in the
 a group with [topics](configuration.md#topics-a-quiet-phone): fills,
 liquidations, near liquidation and call levels to `risk`, the market update
 and move alerts to `markets`, the PnL summary and the digest to `book`, and
-health to `ops`. Fills, liquidations and a Derive subaccount's
+health, the deployment's and the host's, to `ops`. Fills, liquidations and a Derive subaccount's
 near liquidation come from galata-markets' live account stream and are sent
 within seconds; call levels, and a Hyperliquid position's near liquidation
 (against its market's mark), are judged every minute; the summaries are sent
@@ -242,6 +242,26 @@ If galata-markets does not answer three times in a row, the watcher sends
 **the deployment's health cannot be read**, once, with the last error, and
 **can be read again** when it answers. That is not **watcher broken**, below:
 the watcher is well, and galata-markets is not.
+
+## The host
+
+On a Mac, the watcher also reports on the Mac itself, from the snapshot the
+host collector writes every five minutes ([On a Mac](mac.md)).
+- **Every three hours**, at 00:00, 03:00, 06:00 and so on in the digest's
+  time zone, a status message: memory used and its pressure, swap, load
+  against the cores and CPU busy, the Data volume's use, uptime, and how old
+  the snapshot is. Through the night too; a slot missed by more than ten
+  minutes is not sent late.
+- **The Data volume over 90% full**, or **memory pressure at warn or
+  critical**, is sent once, and its clearing once. Going from warn to
+  critical is one more message.
+- **A snapshot more than 15 minutes old**, or gone, is sent once as the host
+  not being measured, and a fresh snapshot once. While it is old, its
+  figures are not judged.
+- **Across restarts:** what was said is kept, so a restart repeats nothing.
+
+A deployment with no collector, such as the NAS, has never measured its
+host and sends none of these.
 
 ## Health
 

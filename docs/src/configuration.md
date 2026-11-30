@@ -93,7 +93,7 @@ Every message has a topic, decided by its kind:
 | `risk` | take-profit and stop-loss fills, unclassified fills, liquidations, near liquidation, call levels | keep on |
 | `markets` | the market update, move alerts | mute |
 | `book` | the PnL summary, the daily digest | mute |
-| `ops` | the deployment's health, "watcher broken" and "recovered" | keep on |
+| `ops` | the deployment's health, the host's (its three-hourly status and its alerts), "watcher broken" and "recovered" | keep on |
 
 In a private chat with the bot they all arrive together. To give each its
 own thread, which can be muted on its own:

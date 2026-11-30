@@ -6,6 +6,7 @@ import pytest
 
 from flows import _runner
 from flows.digest import send_the_digest
+from flows.host import watch_the_host
 from flows.markets import send_the_market_update
 from flows.moves import send_move_alerts
 from flows.pnl import send_the_pnl_summary
@@ -224,3 +225,45 @@ def health_is_asked_every_minute_and_not_by_the_watchers_own_rule():
     specs = {r.name: r.spec() for r in all_rules() if r.module.startswith("flows")}
     # An unreachable galata-markets is not a broken watcher.
     assert specs["watcher_broken"]["when"]["flows"] == ["watch-the-account"]
+
+
+def a_host_alert_is_sent_through_the_alert_rule_to_ops(tools):
+    tools.acts(
+        "galata-watcher-poll",
+        (0, alert_line("host-disk_high-1795790000000", "host_finding", "studio: Data volume 95% used", topic="ops")
+         + "|" + alert_line("host-status-2026-11-30T09:00", "host_status", "studio · 09:00", topic="ops")),
+    )
+    assert watch_the_host() == "sent"
+    [call] = tools.calls("galata-watcher-poll")
+    assert call["argv"] == ["--data", str(_runner.DATA), "--host"]
+    sent = [c for c in tools.calls("galata-notify") if "--alert-id" in c["argv"]]
+    assert [c["argv"][c["argv"].index("--alert-id") + 1] for c in sent] == [
+        "host-disk_high-1795790000000",
+        "host-status-2026-11-30T09:00",
+    ]
+    assert all(c["argv"][c["argv"].index("--topic") + 1] == "ops" for c in sent)
+
+
+def a_quiet_host_check_sends_nothing(tools):
+    tools.acts("galata-watcher-poll", (3, ""))
+    assert watch_the_host() == "nothing to say"
+    assert tools.calls("galata-notify") == []
+
+
+def the_host_is_asked_every_five_minutes_and_not_by_the_watchers_own_rule():
+    from cereyan import Cron
+    from cereyan.rules import all_rules
+    from flows.host import SCHEDULE
+
+    assert SCHEDULE == Cron("*/5 * * * *", timezone="UTC")
+    specs = {r.name: r.spec() for r in all_rules() if r.module.startswith("flows")}
+    # A host check failing is not a broken watcher.
+    assert specs["watcher_broken"]["when"]["flows"] == ["watch-the-account"]
+
+
+def a_failing_host_check_never_says_the_watcher_is_broken(tools):
+    tools.acts("galata-watcher-poll", (1, "data: unreadable"))
+    for _ in range(3):
+        with pytest.raises(_runner.Broken, match="exited 1"):
+            watch_the_host()
+    assert [c for c in tools.calls("galata-notify") if "--liveness" in c["argv"]] == []

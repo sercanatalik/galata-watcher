@@ -42,6 +42,13 @@ pub enum Kind {
     HealthUnreadable,
     /// It can be read again.
     HealthReadable,
+    /// The three-hourly report on the Mac the deployment runs on
+    /// (`add-host-status-report`).
+    HostStatus,
+    /// The host crossed a threshold, or is no longer being measured.
+    HostFinding,
+    /// A host finding alerted before no longer holds.
+    HostRecovered,
 }
 
 impl Kind {
@@ -66,6 +73,7 @@ impl Kind {
             Kind::MarketUpdate | Kind::PriceMove => Topic::Markets,
             Kind::Digest | Kind::PnlSummary => Topic::Book,
             Kind::HealthFinding | Kind::HealthRecovered | Kind::HealthUnreadable | Kind::HealthReadable => Topic::Ops,
+            Kind::HostStatus | Kind::HostFinding | Kind::HostRecovered => Topic::Ops,
         }
     }
 }
@@ -81,7 +89,7 @@ pub enum Topic {
     Markets,
     /// The PnL summary and the daily digest.
     Book,
-    /// The deployment's health and the watcher's own.
+    /// The deployment's health, the host's, and the watcher's own.
     Ops,
 }
 
@@ -400,6 +408,9 @@ mod tests {
             ("health_recovered", "ops"),
             ("health_unreadable", "ops"),
             ("health_readable", "ops"),
+            ("host_status", "ops"),
+            ("host_finding", "ops"),
+            ("host_recovered", "ops"),
         ];
         for (kind, topic) in cases {
             let k: Kind = serde_json::from_value(serde_json::json!(kind)).unwrap();

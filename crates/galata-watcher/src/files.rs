@@ -54,6 +54,16 @@ impl Paths {
     pub fn services(&self) -> PathBuf {
         self.root.join("services.json")
     }
+    /// Written by the host collector only (`scripts/host-snapshot.sh`, on
+    /// the Mac, outside the container): the latest snapshot of the host.
+    pub fn host_snapshot(&self) -> PathBuf {
+        self.root.join("host-snapshot.json")
+    }
+    /// Written by the poll's host mode only: the host findings already said,
+    /// and the last status slot sent.
+    pub fn host(&self) -> PathBuf {
+        self.root.join("host.json")
+    }
     /// Written by galata-watcher-stream only: the last account event
     /// handled, and what it holds and remembers (`stream::StreamState`).
     pub fn stream(&self) -> PathBuf {

@@ -9,6 +9,7 @@ pub mod config;
 pub mod daypnl;
 pub mod digest;
 pub mod files;
+pub mod host;
 pub mod nearliq;
 pub mod pnl;
 pub mod risk;

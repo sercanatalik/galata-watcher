@@ -169,7 +169,7 @@ async fn a_due_summary_prints_one_alert_and_exits_0_then_3() {
 
 #[test]
 fn two_modes_together_exit_2() {
-    for modes in [["--digest", "--pnl"], ["--pnl", "--markets"], ["--digest", "--markets"], ["--markets", "--moves"], ["--moves", "--services"]] {
+    for modes in [["--digest", "--pnl"], ["--pnl", "--markets"], ["--digest", "--markets"], ["--markets", "--moves"], ["--moves", "--services"], ["--services", "--host"]] {
         let out = Command::new(env!("CARGO_BIN_EXE_galata-watcher-poll"))
             .args(["--data", "/nonexistent"])
             .args(modes)
@@ -313,4 +313,52 @@ fn health_with_no_markets_url_is_quiet() {
     let dir = data("http://127.0.0.1:9", json!({}));
     std::fs::write(dir.path().join("config.json"), json!({"telegram_chat": "1"}).to_string()).unwrap();
     assert_eq!(poll_services(&dir), (3, String::new()));
+}
+
+/// One run of the poll's host mode: it needs no galata-markets and no token.
+fn poll_host(dir: &tempfile::TempDir) -> (i32, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_galata-watcher-poll"))
+        .args(["--data", dir.path().to_str().unwrap(), "--host"])
+        .env_clear()
+        .output()
+        .unwrap();
+    (out.status.code().unwrap(), String::from_utf8(out.stdout).unwrap())
+}
+
+/// A snapshot taken now with the Data volume `pct`% used, as the collector
+/// writes it.
+fn host_snapshot(dir: &tempfile::TempDir, pct: u64) {
+    let gib: u64 = 1 << 30;
+    let snapshot = json!({
+        "schema": 1, "taken_ms": now_ms(), "host": "studio", "uptime_s": 3600,
+        "mem_total_b": 64 * gib, "mem_used_b": 40 * gib, "pressure": "normal",
+        "swap_total_b": 2 * gib, "swap_used_b": 0, "load": [1.0, 1.0, 1.0], "cores": 18,
+        "cpu_busy_pct": 10.0, "data_used_b": 20 * gib * pct,
+        "container_size_b": 2000 * gib, "container_free_b": 20 * gib * (100 - pct)
+    });
+    std::fs::write(dir.path().join("host-snapshot.json"), snapshot.to_string()).unwrap();
+}
+
+#[test]
+fn a_host_never_measured_is_quiet_and_keeps_nothing() {
+    // 01:00 local is never a status slot, so only findings can be said.
+    let dir = data("http://127.0.0.1:9", zoned(&zone_at(1)));
+    assert_eq!(poll_host(&dir), (3, String::new()));
+    assert!(!dir.path().join("host.json").exists());
+}
+
+#[test]
+fn a_full_disk_prints_one_ops_alert_and_exits_0_then_3() {
+    let dir = data("http://127.0.0.1:9", zoned(&zone_at(1)));
+    host_snapshot(&dir, 95);
+    let (code, out) = poll_host(&dir);
+    assert_eq!(code, 0, "{out}");
+    let alert: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
+    assert_eq!(alert["kind"], "host_finding");
+    assert_eq!(alert["topic"], "ops");
+    assert!(alert["text"].as_str().unwrap().contains("Data volume 95% used"), "{alert}");
+    assert_eq!(poll_host(&dir), (3, String::new()), "said once");
+    let kept: Value = serde_json::from_slice(&std::fs::read(dir.path().join("host.json")).unwrap()).unwrap();
+    assert_eq!(kept["seen"], true);
+    assert!(kept["alerted"]["disk_high"].is_object(), "{kept}");
 }

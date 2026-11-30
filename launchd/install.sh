@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 #
 # Install galata-watcher on this Mac as two launchd agents running Apple
-# containers (design decision 11), or remove them.
+# containers (design decision 11), and a third, native, that measures the
+# host for them (add-host-status-report); or remove all three.
 #
-#   launchd/install.sh              build the image, check, load both agents
+#   launchd/install.sh              build the image, check, load the agents
 #   launchd/install.sh --no-build   the same with the image already built
-#   launchd/install.sh --uninstall  stop and remove both agents (keeps var/)
+#   launchd/install.sh --uninstall  stop and remove the agents (keeps var/)
 #
 # Reinstalling is how an update is applied: the image is rebuilt and both
 # agents restart on it. var/data (configuration, cursors, alert history) and
@@ -24,7 +25,10 @@ export PATH="/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin"
 IMAGE="${GALATA_WATCHER_IMAGE:-galata-watcher:latest}"
 AGENTS="$HOME/Library/LaunchAgents"
 DOMAIN="gui/$(id -u)"
+# The container services, and every agent: those plus the host collector,
+# which runs natively (a container sees only its VM).
 SERVICES=(lane api)
+AGENT_NAMES=("${SERVICES[@]}" host)
 
 say() { echo "install: $*"; }
 refuse() { echo "install: REFUSED — $1" >&2; exit 2; }
@@ -47,11 +51,11 @@ case "${1:-}" in
     "") ;;
     --no-build) BUILD=0 ;;
     --uninstall)
-        for s in "${SERVICES[@]}"; do
+        for s in "${AGENT_NAMES[@]}"; do
             unload "$s"
             rm -f "$AGENTS/com.galata.watcher.$s.plist"
         done
-        say "removed both agents; var/ is untouched"
+        say "removed the agents; var/ is untouched"
         exit 0
         ;;
     *) refuse "usage: install.sh [--no-build | --uninstall]" ;;
@@ -79,7 +83,7 @@ for s in "${SERVICES[@]}"; do
 done
 
 mkdir -p "$AGENTS"
-for s in "${SERVICES[@]}"; do
+for s in "${AGENT_NAMES[@]}"; do
     label="com.galata.watcher.$s"
     unload "$s"
     sed "s|@ROOT@|$ROOT|g" "$ROOT/launchd/$label.plist" > "$AGENTS/$label.plist"

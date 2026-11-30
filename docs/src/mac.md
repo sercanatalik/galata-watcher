@@ -5,12 +5,16 @@ While galata-watcher is being developed, it runs on a Mac under
 Apple silicon. Two launchd agents, `com.galata.watcher.lane` and
 `com.galata.watcher.api`, each run `scripts/run-container.sh`, which starts
 one container in the foreground. launchd restarts it if it exits, and starts
-it again at login.
+it again at login. A third, `com.galata.watcher.host`, runs natively, outside
+any container: every five minutes `scripts/host-snapshot.sh` writes a
+snapshot of the Mac (memory, CPU, the Data volume) to
+`var/data/host-snapshot.json`, which the lane reports. From inside its
+container the lane could measure only the container's VM.
 
 | | |
 |---|---|
 | Data (configuration, cursors, alert history, cereyan's store) | `var/data/` |
-| Logs | `var/logs/lane.log`, `var/logs/api.log` |
+| Logs | `var/logs/lane.log`, `var/logs/api.log`, `var/logs/host.log` |
 | Secrets, mode 0600, each folder mounted only into its own container | `var/secrets/lane/telegram_token` and `markets_token`; `var/secrets/api/api_token` and `markets_token` |
 | API | `http://127.0.0.1:8790`, this Mac only |
 
@@ -39,7 +43,7 @@ The launcher refuses any other file in either folder.
 
 **3. Install.** This builds the image (several minutes the first time),
 creates `var/secrets/api/api_token` if there is none, checks both services,
-and loads both agents:
+and loads their agents and the host collector's:
 
 ```sh
 launchd/install.sh
@@ -68,7 +72,7 @@ day's digest arrives on Telegram within five minutes: the first sign that
 delivery works.
 
 **Updating.** Run `git pull && launchd/install.sh`. The image is rebuilt and
-both agents restart on it. `var/` is kept.
+the agents restart on it. `var/` is kept.
 
 **Replacing a secret.** Overwrite the file, then restart its agent:
 `launchctl kickstart -k gui/$(id -u)/com.galata.watcher.lane` (or `.api`).
@@ -81,5 +85,9 @@ container exec gw-lane cereyan runs ls
 container exec gw-lane cereyan runs ls --state Failed
 ```
 
-**Removing it.** `launchd/install.sh --uninstall` stops and removes both
-agents and leaves `var/` alone.
+**Removing it.** `launchd/install.sh --uninstall` stops and removes the
+three agents and leaves `var/` alone.
+
+**Looking at the host snapshot.** `scripts/host-snapshot.sh --print` prints
+what the collector would write, without writing it. A figure it could not
+read is `null`, and is shown as `?` in the status message.

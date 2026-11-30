@@ -84,6 +84,9 @@ start within a minute.
   cron every 10m --> flow send-the-market-update --> galata-watcher-poll --markets --> galata-notify
   cron every 5m  --> flow send-move-alerts --> galata-watcher-poll --moves --> galata-notify
   cron 1m  --> flow watch-the-services --> galata-watcher-poll --services --> galata-notify
+  cron every 5m  --> flow watch-the-host --> galata-watcher-poll --host --> galata-notify
+    (reads var/data/host-snapshot.json, written natively by launchd every 5m:
+     scripts/host-snapshot.sh, since the lane's container sees only its VM)
 ```
 
 **Alerts from the account stream.** `galata-watcher-stream` holds
@@ -192,7 +195,7 @@ needs no token: galata-markets is on the tailnet only.
 |---|---|
 | `crates/galata-watcher` | Library: config, the galata-markets client, the stream's rules, levels, summaries, message text. Tested against recorded events and a local stand-in for galata-markets. |
 | `crates/galata-watcher-stream` | Follows the account stream and prints each alert as it happens; saves its place once the lane acknowledges it. |
-| `crates/galata-watcher-poll` | One scheduled check: the call levels and Hyperliquid positions near liquidation, printing new alerts, then saving state. `--digest`, `--pnl`, `--markets`, `--moves` and `--services` make the daily digest, the quarter-hourly PnL summary, the ten-minute market update, the five-minute move alerts and the deployment's health instead. |
+| `crates/galata-watcher-poll` | One scheduled check: the call levels and Hyperliquid positions near liquidation, printing new alerts, then saving state. `--digest`, `--pnl`, `--markets`, `--moves`, `--services` and `--host` make the daily digest, the quarter-hourly PnL summary, the ten-minute market update, the five-minute move alerts, the deployment's health and the host's instead. |
 | `crates/galata-notify` | Sends one message to Telegram and records whether it was delivered. |
 | `crates/galata-watcher-api` | Reads and writes the configuration, and lists alerts and health over HTTP. |
 | `lane/` | The [cereyan](https://github.com/sercanatalik/cereyan) project that schedules the checks and turns alerts into messages. It only spawns the binaries above. |
@@ -325,7 +328,7 @@ Every message has a topic, decided by its kind:
 | `risk` | take-profit and stop-loss fills, unclassified fills, liquidations, near liquidation, call levels | keep on |
 | `markets` | the market update, move alerts | mute |
 | `book` | the PnL summary, the daily digest | mute |
-| `ops` | the deployment's health, "watcher broken" and "recovered" | keep on |
+| `ops` | the deployment's health, the host's (its three-hourly status and its alerts), "watcher broken" and "recovered" | keep on |
 
 In a private chat with the bot they all arrive together. To give each its
 own thread, which can be muted on its own:
@@ -354,12 +357,16 @@ While galata-watcher is being developed, it runs on a Mac under
 Apple silicon. Two launchd agents, `com.galata.watcher.lane` and
 `com.galata.watcher.api`, each run `scripts/run-container.sh`, which starts
 one container in the foreground. launchd restarts it if it exits, and starts
-it again at login.
+it again at login. A third, `com.galata.watcher.host`, runs natively, outside
+any container: every five minutes `scripts/host-snapshot.sh` writes a
+snapshot of the Mac (memory, CPU, the Data volume) to
+`var/data/host-snapshot.json`, which the lane reports. From inside its
+container the lane could measure only the container's VM.
 
 | | |
 |---|---|
 | Data (configuration, cursors, alert history, cereyan's store) | `var/data/` |
-| Logs | `var/logs/lane.log`, `var/logs/api.log` |
+| Logs | `var/logs/lane.log`, `var/logs/api.log`, `var/logs/host.log` |
 | Secrets, mode 0600, each folder mounted only into its own container | `var/secrets/lane/telegram_token` and `markets_token`; `var/secrets/api/api_token` and `markets_token` |
 | API | `http://127.0.0.1:8790`, this Mac only |
 
@@ -388,7 +395,7 @@ The launcher refuses any other file in either folder.
 
 **3. Install.** This builds the image (several minutes the first time),
 creates `var/secrets/api/api_token` if there is none, checks both services,
-and loads both agents:
+and loads their agents and the host collector's:
 
 ```sh
 launchd/install.sh
@@ -416,7 +423,7 @@ day's digest arrives on Telegram within five minutes: the first sign that
 delivery works.
 
 **Updating.** Run `git pull && launchd/install.sh`. The image is rebuilt and
-both agents restart on it. `var/` is kept.
+the agents restart on it. `var/` is kept.
 
 **Replacing a secret.** Overwrite the file, then restart its agent:
 `launchctl kickstart -k gui/$(id -u)/com.galata.watcher.lane` (or `.api`).
@@ -429,8 +436,12 @@ container exec gw-lane cereyan runs ls
 container exec gw-lane cereyan runs ls --state Failed
 ```
 
-**Removing it.** `launchd/install.sh --uninstall` stops and removes both
-agents and leaves `var/` alone.
+**Removing it.** `launchd/install.sh --uninstall` stops and removes the
+three agents and leaves `var/` alone.
+
+**Looking at the host snapshot.** `scripts/host-snapshot.sh --print` prints
+what the collector would write, without writing it. A figure it could not
+read is `null`, and is shown as `?` in the status message.
 
 ## Deploying on the NAS (next)
 
