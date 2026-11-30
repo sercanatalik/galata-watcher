@@ -176,10 +176,10 @@ listed, and its options are not.
 
 ```text
 📈 Markets, 14:10
-          last   24h%    H%    L%
-BTC   64,798.5  +0.29  -0.9  +1.4
-ETH    3,100.5  +3.35  -0.2  +4.0
-NVDA    157.63  -2.32  -2.7  +0.5
+         last  24h%   H%   L%
+BTC  64,798.5 +0.29 -0.9 +1.4
+ETH   3,100.5 +3.35 -0.2 +4.0
+NVDA   157.63 -2.32 -2.7 +0.5
 ```
 
 - **24h%** is the change from the price 24 hours ago, to two places.

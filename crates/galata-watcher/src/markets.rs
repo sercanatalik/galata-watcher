@@ -156,7 +156,13 @@ pub fn message(time: &str, markets: &[String], quotes: &HashMap<String, Quote>) 
     Message::new()
         .icon("📈")
         .line(vec![bold(format!("Markets, {time}"))])
-        .table(std::iter::once(header).chain(rows).collect(), &[Align::Left, Align::Right, Align::Right, Align::Right, Align::Right])
+        // One space apart, as the PnL summary's: Telegram's quote mark takes
+        // the first line's last characters, and the header must still fit.
+        .table_spaced(
+            std::iter::once(header).chain(rows).collect(),
+            &[Align::Left, Align::Right, Align::Right, Align::Right, Align::Right],
+            1,
+        )
 }
 
 /// The update's plain text; see [`message`].
@@ -354,11 +360,11 @@ mod tests {
         assert_eq!(
             m.html(),
             "📈 <b>Markets, 14:15</b>\n\
-             <blockquote><code>          last   24h%    H%    L%</code>\n\
-             <code>NVDA   157.615  -2.33  -2.7  +0.5</code>\n\
-             <code>BTC   64,798.5  +0.29  -0.9  +1.4</code>\n\
-             <code>GONE       n/a    n/a   n/a   n/a</code>\n\
-             <code>NEW        1.5    n/a   n/a   n/a</code></blockquote>"
+             <blockquote><code>         last  24h%   H%   L%</code>\n\
+             <code>NVDA  157.615 -2.33 -2.7 +0.5</code>\n\
+             <code>BTC  64,798.5 +0.29 -0.9 +1.4</code>\n\
+             <code>GONE      n/a   n/a  n/a  n/a</code>\n\
+             <code>NEW       1.5   n/a  n/a  n/a</code></blockquote>"
         );
     }
 }
