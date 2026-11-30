@@ -291,7 +291,7 @@ pub fn check(doc: &Value) -> Result<Checked, Vec<String>> {
         Some(Value::Object(m)) => {
             for (name, id) in m {
                 let Some(topic) = Topic::from_name(name) else {
-                    problems.push(format!("`telegram_topics.{name}`: not a topic: use risk, markets, book or ops"));
+                    problems.push(format!("`telegram_topics.{name}`: not a topic: use risk, markets, book, ops or algos"));
                     continue;
                 };
                 match id.as_u64() {
@@ -693,6 +693,9 @@ mod tests {
         assert_eq!(c.telegram_topics[&Topic::Risk], 42);
         assert_eq!(c.telegram_topics[&Topic::Ops], 1, "1 is General, and accepted");
         assert_eq!(serde_json::to_value(&c).unwrap()["telegram_topics"], json!({"risk": 42, "markets": 43, "book": 44, "ops": 1}));
+        doc["telegram_topics"] = json!({"risk": 42, "algos": 77});
+        let c = check(&doc).unwrap().config;
+        assert_eq!(c.telegram_topics[&Topic::Algos], 77, "the algos topic (`add-algo-trade-alerts`)");
         doc["telegram_topics"] = Value::Null;
         assert!(check(&doc).unwrap().config.telegram_topics.is_empty());
 

@@ -255,6 +255,19 @@ fn a_message_is_posted_in_its_topics_thread() {
 }
 
 #[test]
+fn an_algo_trade_is_posted_in_the_algos_thread() {
+    // `add-algo-trade-alerts`: the fifth topic is read like the other four.
+    let (base, _, seen) = telegram(|_| true);
+    let data = Data::with_topics(json!({"risk": 42, "algos": 77}));
+    let (code, _) = data.notify(&base, &["--alert-id", "algo-a1-1", "--topic", "algos"], "a1 bought 15.61 HYPE\n");
+    assert_eq!(code, 0);
+    let body = seen.lock().unwrap()[0].1.clone();
+    assert_eq!(body["message_thread_id"].as_u64(), Some(77));
+    let d = data.deliveries();
+    assert_eq!((d[0]["topic"].as_str(), d[0]["thread"].as_u64()), (Some("algos"), Some(77)));
+}
+
+#[test]
 fn a_topic_without_a_thread_or_no_topic_at_all_goes_to_general() {
     let (base, _, seen) = telegram(|_| true);
     let data = Data::with_topics(json!({"risk": 42}));

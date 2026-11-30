@@ -197,6 +197,14 @@ pub struct Held {
     /// When the first and newest fills were handled.
     pub first_handled_ms: u64,
     pub last_handled_ms: u64,
+    /// The position before the first fill, where the fill states it: an
+    /// algo's message says where the order left it (`add-algo-trade-alerts`).
+    #[serde(default, with = "rust_decimal::serde::str_option", skip_serializing_if = "Option::is_none")]
+    pub start_position: Option<Decimal>,
+    /// The venue the instrument trades on, where the fill states it: a paper
+    /// account's do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instrument_venue: Option<String>,
 }
 
 impl Held {
@@ -241,6 +249,14 @@ pub struct StreamState {
     /// the accounts every minute.
     #[serde(skip)]
     pub display: crate::names::Display,
+    /// Each algo's paper account (`venue/alias`) and the algo's name, from
+    /// the registry (`add-algo-trade-alerts`). Asked again every minute.
+    #[serde(skip)]
+    pub algos: BTreeMap<String, String>,
+    /// Each algo's enabled flag as last read: `None` before the first read
+    /// since the watcher started, which announces nothing.
+    #[serde(skip)]
+    pub algo_enabled: Option<BTreeMap<String, bool>>,
 }
 
 impl StreamState {
@@ -298,9 +314,48 @@ impl StreamState {
                     }
                 }
             }
-            "margin_state" => out.extend(self.subaccounts(account, rows, config, now_ms)),
+            // An algo's paper account has no subaccount to liquidate.
+            "margin_state" if !self.algos.contains_key(&account.path()) => {
+                out.extend(self.subaccounts(account, rows, config, now_ms))
+            }
             _ => {}
         }
+        out
+    }
+
+    /// **The registry as read now** (`add-algo-trade-alerts`, design D2 and
+    /// D4): which accounts are algos', and one [`Kind::AlgoSwitch`] alert for
+    /// each algo whose enabled flag changed since the last read. The first
+    /// read since the watcher started only records the flags.
+    pub fn take_algos(&mut self, listed: &[client::AlgoListed], now_ms: u64) -> Vec<Alert> {
+        self.algos = listed.iter().map(|a| (a.account().path(), a.name.clone())).collect();
+        let now: BTreeMap<String, bool> = listed.iter().map(|a| (a.name.clone(), a.enabled)).collect();
+        let mut out = Vec::new();
+        if let Some(before) = &self.algo_enabled {
+            for a in listed {
+                if before.get(&a.name).is_some_and(|was| *was != a.enabled) {
+                    let event_ms = (a.changed_at.max(0) / 1_000) as u64;
+                    out.push(
+                        Alert {
+                            id: format!("algo-{}-{}", a.name, a.changed_at),
+                            kind: Kind::AlgoSwitch,
+                            market: String::new(),
+                            side: None,
+                            size: None,
+                            price: None,
+                            event_ms,
+                            detected_ms: now_ms,
+                            late: false,
+                            text: String::new(),
+                            html: None,
+                            account: Some(a.account().path()),
+                        }
+                        .with_message(&alert::algo_switch_message(&a.name, a.enabled, &a.changed_by)),
+                    );
+                }
+            }
+        }
+        self.algo_enabled = Some(now);
         out
     }
 
@@ -354,6 +409,8 @@ impl StreamState {
             first_trade_id: trade_id.to_string(),
             first_handled_ms: now_ms,
             last_handled_ms: now_ms,
+            start_position: client::dec(row, "start_position"),
+            instrument_venue: client::text(row, "instrument_venue").map(str::to_string),
         });
         held.size += size;
         held.notional += size * price;
@@ -367,6 +424,17 @@ impl StreamState {
     fn settle(&mut self, key: &str, config: &Config, now_ms: u64, waited: bool) -> Vec<Alert> {
         let Some(held) = self.held.get(key) else { return Vec::new() };
         let quiet = now_ms.saturating_sub(held.last_handled_ms);
+        // An algo's account: every order is its trade, never a risk alert
+        // (`add-algo-trade-alerts`, design D3).
+        if let Some(algo) = self.algos.get(&held.account.path()).cloned() {
+            let order = held.order_id.as_ref().and_then(|id| self.orders.get(&order_key(&held.account, id)));
+            let settled = order.is_some_and(|o| o.accounted_by(held.size)) || (waited && quiet >= COMBINE_MS);
+            if !settled {
+                return Vec::new();
+            }
+            let held = self.held.remove(key).expect("present");
+            return vec![algo_trade_alert(&held, &algo, now_ms)];
+        }
         let Some(order_id) = held.order_id.clone() else {
             // A liquidation: once the rest of its fills have had time to come.
             if waited && quiet >= LIQUIDATION_MS {
@@ -497,6 +565,41 @@ fn fill_alert(kind: Kind, order_id: &str, held: &Held, name: &str, now_ms: u64) 
     .with_message(&alert::order_fill_message(kind, name, &held.market, held.side, held.size, held.price(), late, held.event_ms))
 }
 
+/// **An algo's filled order** (`add-algo-trade-alerts`, design D3): the
+/// position after it is where its first fill started plus what it traded.
+fn algo_trade_alert(held: &Held, algo: &str, now_ms: u64) -> Alert {
+    let late = now_ms.saturating_sub(held.event_ms) > LATE_MS;
+    let a = &held.account;
+    let signed = if held.side == Side::Buy { held.size } else { -held.size };
+    let after = held.start_position.map(|p| (p + signed).normalize());
+    let order = held.order_id.clone().unwrap_or_else(|| held.first_trade_id.clone());
+    Alert {
+        id: format!("algo-{}-{}-{order}", a.venue, a.alias),
+        kind: Kind::AlgoTrade,
+        market: held.market.clone(),
+        side: Some(held.side),
+        size: Some(held.size.normalize()),
+        price: Some(held.price()),
+        event_ms: held.event_ms,
+        detected_ms: now_ms,
+        late,
+        text: String::new(),
+        html: None,
+        account: Some(a.path()),
+    }
+    .with_message(&alert::algo_trade_message(
+        algo,
+        &held.market,
+        held.instrument_venue.as_deref(),
+        held.side,
+        held.size,
+        held.price(),
+        after,
+        late,
+        held.event_ms,
+    ))
+}
+
 fn liquidation_alert(held: &Held, name: &str, now_ms: u64) -> Alert {
     let late = now_ms.saturating_sub(held.event_ms) > LATE_MS;
     let a = &held.account;
@@ -553,11 +656,19 @@ pub async fn watched_named(
 ) -> Result<(Vec<AccountRef>, crate::names::Display), client::ClientError> {
     let listed = client.accounts().await?.accounts;
     let display = crate::names::Display::from_listing(&listed);
+    // Paper accounts are followed only as algos' (`algos`), never as the
+    // owner's: they are not in the book's checks, digest or PnL summary.
     let accounts = match &config.accounts {
         Some(named) => named.clone(),
-        None => listed.iter().map(|a| a.account()).collect(),
+        None => listed.iter().filter(|a| a.venue != "paper").map(|a| a.account()).collect(),
     };
     Ok((accounts, display))
+}
+
+/// **The algos the registry holds** (`add-algo-trade-alerts`); none where it
+/// cannot be read, as from a galata-markets that predates it.
+pub async fn algos(client: &client::Client) -> Result<Vec<client::AlgoListed>, client::ClientError> {
+    client.algos().await
 }
 
 /// How far before the last event handled history is read again, for an event

@@ -51,6 +51,10 @@ pub enum Kind {
     HostFinding,
     /// A host finding alerted before no longer holds.
     HostRecovered,
+    /// An algo's order filled on its paper account (`add-algo-trade-alerts`).
+    AlgoTrade,
+    /// An algo was enabled or disabled.
+    AlgoSwitch,
 }
 
 impl Kind {
@@ -76,6 +80,7 @@ impl Kind {
             Kind::Digest | Kind::PnlSummary | Kind::OptionsDigest => Topic::Book,
             Kind::HealthFinding | Kind::HealthRecovered | Kind::HealthUnreadable | Kind::HealthReadable => Topic::Ops,
             Kind::HostStatus | Kind::HostFinding | Kind::HostRecovered => Topic::Ops,
+            Kind::AlgoTrade | Kind::AlgoSwitch => Topic::Algos,
         }
     }
 }
@@ -93,10 +98,12 @@ pub enum Topic {
     Book,
     /// The deployment's health, the host's, and the watcher's own.
     Ops,
+    /// What the algos trade, and when one is enabled or disabled.
+    Algos,
 }
 
 impl Topic {
-    pub const ALL: [Topic; 4] = [Topic::Risk, Topic::Markets, Topic::Book, Topic::Ops];
+    pub const ALL: [Topic; 5] = [Topic::Risk, Topic::Markets, Topic::Book, Topic::Ops, Topic::Algos];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -104,6 +111,7 @@ impl Topic {
             Topic::Markets => "markets",
             Topic::Book => "book",
             Topic::Ops => "ops",
+            Topic::Algos => "algos",
         }
     }
 
@@ -323,6 +331,49 @@ pub fn order_fill_message(kind: Kind, account: &str, market: &str, side: Side, s
     ))
 }
 
+/// **An algo's filled order** (`add-algo-trade-alerts`): `🤖 a1 bought 15.61
+/// HYPE (hyperliquid) at 64.04`, and the position after it where the fills
+/// state where it started.
+#[allow(clippy::too_many_arguments)]
+pub fn algo_trade_message(
+    algo: &str,
+    market: &str,
+    venue: Option<&str>,
+    side: Side,
+    size: Decimal,
+    price: Decimal,
+    position_after: Option<Decimal>,
+    late: bool,
+    event_ms: u64,
+) -> Message {
+    let on = venue.map(|v| format!(" ({v})")).unwrap_or_default();
+    let mut m = Message::new().icon("🤖").line(with_late(
+        late,
+        event_ms,
+        vec![
+            bold(algo.to_string()),
+            text(format!(" {} ", side.past())),
+            code(amount(size)),
+            text(format!(" {market}{on} at ")),
+            code(amount(price)),
+        ],
+    ));
+    if let Some(p) = position_after {
+        m = m.line(vec![text("position "), code(amount(p)), text(format!(" {market}"))]);
+    }
+    m
+}
+
+/// **An algo enabled or disabled**: `🤖 a1 disabled by controlboard`.
+pub fn algo_switch_message(algo: &str, enabled: bool, by: &str) -> Message {
+    let (state, icon) = if enabled { ("enabled", "▶️") } else { ("disabled", "⏸️") };
+    Message::new().icon(icon).line(vec![
+        bold(algo.to_string()),
+        text(format!(" {state}")),
+        text(if by.is_empty() { String::new() } else { format!(" by {by}") }),
+    ])
+}
+
 /// A position of one account liquidated: `SOL long LIQUIDATED on main: 3 at 140`.
 pub fn position_liquidated_message(account: &str, market: &str, long: bool, size: Decimal, price: Decimal, late: bool, event_ms: u64) -> Message {
     Message::new().icon("🚨").line(with_late(
@@ -391,6 +442,19 @@ pub fn level_text(market: &str, word: &str, price: Decimal, note: Option<&str>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn algo_messages_go_to_the_algos_topic_and_say_what_was_traded() {
+        assert_eq!(Kind::AlgoTrade.topic(), Topic::Algos);
+        assert_eq!(Kind::AlgoSwitch.topic(), Topic::Algos);
+        assert_eq!(Topic::from_name("algos"), Some(Topic::Algos));
+        let m = algo_trade_message("a1", "HYPE", Some("hyperliquid"), Side::Buy, d("15.61"), d("64.04"), Some(d("15.61")), false, 0);
+        assert_eq!(m.plain(), "a1 bought 15.61 HYPE (hyperliquid) at 64.04\nposition 15.61 HYPE");
+        let m = algo_trade_message("a1", "HYPE", None, Side::Sell, d("15.3"), d("65.35"), None, false, 0);
+        assert_eq!(m.plain(), "a1 sold 15.3 HYPE at 65.35");
+        assert_eq!(algo_switch_message("a1", false, "controlboard").plain(), "a1 disabled by controlboard");
+        assert_eq!(algo_switch_message("a1", true, "operator").plain(), "a1 enabled by operator");
+    }
 
     #[test]
     fn each_kind_has_the_topic_the_spec_gives_it() {
@@ -500,5 +564,7 @@ mod tests {
         assert_eq!(Kind::OptionsDigest.event_name(), "account.options_digest");
         assert_eq!(Kind::MarketUpdate.event_name(), "account.market_update");
         assert_eq!(Kind::PriceMove.event_name(), "account.price_move");
+        assert_eq!(Kind::AlgoTrade.event_name(), "account.algo_trade");
+        assert_eq!(Kind::AlgoSwitch.event_name(), "account.algo_switch");
     }
 }

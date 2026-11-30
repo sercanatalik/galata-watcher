@@ -33,6 +33,8 @@ struct Bus {
     asked: Vec<Option<String>>,
     /// Each history read: kind, from, to.
     history: Vec<(String, i64, i64)>,
+    /// The algo registry, as `GET /v1/algos` answers it.
+    algos: Vec<Value>,
 }
 
 type Shared = Arc<Mutex<Bus>>;
@@ -52,6 +54,22 @@ fn stop(bus: &Shared, order: &str, at_ms: i64) {
         "direction": "Close Long", "order_id": order, "trade_id": format!("t-{order}")}))));
 }
 
+/// An algo's market buy on `paper/p1` filling at once, as its order update
+/// and its fill (`add-algo-trade-alerts`).
+fn algo_buy(bus: &Shared, order: &str, at_ms: i64) {
+    let paper = |kind: &str, fields: Value| {
+        json!({"address": {"Account": {"venue": "paper", "account": "p1"}}, "seq": 0,
+            "at_micros": at_ms * 1000, "recv_micros": at_ms * 1000, "event": {kind: fields}})
+    };
+    let mut b = bus.lock().unwrap();
+    let next = b.events.last().map_or(1, |(id, _)| id + 1);
+    b.events.push((next, paper("OrderUpdate", json!({"dex": null, "market": "HYPE", "side": "bid", "order_id": order,
+        "client_id": order, "order_type": "market", "is_trigger": false, "size": "2", "remaining": "0", "status": "filled",
+        "instrument_venue": "hyperliquid"}))));
+    b.events.push((next + 1, paper("Fill", json!({"dex": null, "market": "HYPE", "side": "bid", "price": "64", "size": "2",
+        "start_position": "0", "order_id": order, "trade_id": format!("t-{order}"), "instrument_venue": "hyperliquid"}))));
+}
+
 /// The projection's columns for one envelope.
 fn row(e: &Value) -> Value {
     let (_, body) = e["event"].as_object().unwrap().iter().next().unwrap();
@@ -68,7 +86,15 @@ fn row(e: &Value) -> Value {
 async fn serve(bus: Shared) -> String {
     let live_bus = bus.clone();
     let history_bus = bus.clone();
+    let algos_bus = bus.clone();
     let app = Router::new()
+        .route(
+            "/v1/algos",
+            get(move || {
+                let bus = algos_bus.clone();
+                async move { axum::Json(json!({"algos": bus.lock().unwrap().algos.clone()})) }
+            }),
+        )
         .route("/v1/accounts", get(|| async { axum::Json(json!({"accounts": [{"venue": "hyperliquid", "alias": "main", "kinds": {}}], "stream_reached": true})) }))
         .route(
             "/v1/accounts/{venue}/{alias}/{kind}",
@@ -300,5 +326,41 @@ async fn after_the_stream_has_aged_the_stop_made_while_down_is_read_from_history
     assert!(caught[0]["text"].as_str().unwrap().starts_with("[late: happened"), "{}", caught[0]["text"]);
     let read: Vec<String> = bus.lock().unwrap().history.iter().map(|(k, _, _)| k.clone()).collect();
     assert!(read.contains(&"fills".to_string()) && read.contains(&"order_updates".to_string()), "{read:?}");
+    w.kill().await;
+}
+
+#[tokio::test]
+async fn an_algo_trade_waits_for_the_algos_topic_and_is_then_posted_into_it() {
+    let bus: Shared = Arc::default();
+    bus.lock().unwrap().algos = vec![json!({"name": "a1", "alias": "p1", "strategy": "s1", "enabled": true,
+        "changed_by": "operator", "changed_at": 1})];
+    let url = serve(bus.clone()).await;
+    let dir = data(&url);
+    let mut w = Watcher::start(dir.path());
+    w.alerts(0, true).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    // No algos topic: the trade is recorded as unrouted and never printed;
+    // a stop on the real account after it still is.
+    algo_buy(&bus, "a1-r-1", now_ms());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    stop(&bus, "o1", now_ms());
+    let (printed, _) = w.alerts(1, true).await;
+    assert_eq!(ids(&printed), ["sl-hyperliquid-main-o1"], "the algo's trade is not printed");
+    let history = std::fs::read_to_string(dir.path().join("alerts.jsonl")).unwrap();
+    let unrouted: Vec<Value> = history.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).filter(|a| a["unrouted"] == json!(true)).collect();
+    assert_eq!(unrouted.len(), 1, "{history}");
+    assert_eq!(unrouted[0]["id"], json!("algo-paper-p1-a1-r-1"));
+
+    // The topic configured: the next trade is printed into it.
+    let mut config: Value = serde_json::from_slice(&std::fs::read(dir.path().join("config.json")).unwrap()).unwrap();
+    config["telegram_topics"] = json!({"algos": 77});
+    std::fs::write(dir.path().join("config.json"), config.to_string()).unwrap();
+    tokio::time::sleep(Duration::from_secs(11)).await;
+    algo_buy(&bus, "a1-r-2", now_ms());
+    let (printed, _) = w.alerts(1, true).await;
+    assert_eq!(ids(&printed), ["algo-paper-p1-a1-r-2"], "the unrouted one is not sent");
+    assert_eq!(printed[0]["topic"], json!("algos"));
+    assert_eq!(printed[0]["text"], json!("a1 bought 2 HYPE (hyperliquid) at 64\nposition 2 HYPE"));
     w.kill().await;
 }

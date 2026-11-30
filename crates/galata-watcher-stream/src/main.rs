@@ -39,7 +39,7 @@ use std::io::Write;
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use galata_watcher::alert::Alert;
+use galata_watcher::alert::{Alert, Topic};
 use galata_watcher::check::{self, CheckError};
 use galata_watcher::client::{AccountRef, Client, ClientError, LiveEvent};
 use galata_watcher::config::Config;
@@ -150,10 +150,21 @@ impl Run {
     /// sent. One printed again after a crash is recorded again under the same
     /// id, which `GET /alerts` shows once.
     fn emit(&mut self, alerts: &[Alert]) -> std::io::Result<()> {
+        // No algos topic, no algo message (`add-algo-trade-alerts`, design
+        // D5): recorded as unrouted, never printed, so none reaches General.
+        let routed = |a: &Alert| {
+            a.kind.topic() != Topic::Algos || self.config.telegram_topics.contains_key(&Topic::Algos)
+        };
         for a in alerts {
-            files::append_line(&self.paths.alerts(), a)?;
+            if routed(a) {
+                files::append_line(&self.paths.alerts(), a)?;
+            } else {
+                let mut line = serde_json::to_value(a).map_err(std::io::Error::other)?;
+                line["unrouted"] = json!(true);
+                files::append_line(&self.paths.alerts(), &line)?;
+            }
         }
-        for a in alerts {
+        for a in alerts.iter().filter(|a| routed(a)) {
             self.print(&json!({ "alert": a.line() }))?;
         }
         self.next_mark += 1;
@@ -197,8 +208,21 @@ impl Run {
     /// The accounts to follow, what was missed, and the live stream after it.
     async fn start(&mut self) -> Result<Following, ClientError> {
         // With how each is named in an alert (`show-venue-account-labels`).
-        let (accounts, display) = stream::watched_named(&self.config, &self.client).await?;
+        let (mut accounts, display) = stream::watched_named(&self.config, &self.client).await?;
         self.state.display = display;
+        // Each algo's paper account (`add-algo-trade-alerts`), whatever
+        // `accounts` names; a registry that cannot be read adds none.
+        let switches = match stream::algos(&self.client).await {
+            Ok(listed) => self.state.take_algos(&listed, now_ms()),
+            Err(e) => {
+                self.say(format!("the algo registry did not read; following no algo account: {e}"));
+                Vec::new()
+            }
+        };
+        self.emit(&switches).map_err(|e| ClientError::Shape(format!("stdout: {e}")))?;
+        accounts.extend(algo_accounts(&self.state));
+        accounts.sort();
+        accounts.dedup();
         let (alerts, after) = stream::catch_up(&mut self.state, &self.client, &accounts, &self.config, now_ms()).await?;
         self.emit(&alerts).map_err(|e| ClientError::Shape(format!("stdout: {e}")))?;
         let names: Vec<String> = accounts.iter().map(|a| a.path()).collect();
@@ -210,6 +234,15 @@ impl Run {
         ));
         Ok(follow(self.client.clone(), accounts, after))
     }
+}
+
+/// The paper accounts the registry names as algos'.
+fn algo_accounts(state: &StreamState) -> Vec<AccountRef> {
+    state
+        .algos
+        .keys()
+        .filter_map(|path| path.split_once('/').map(|(venue, alias)| AccountRef::new(venue, alias)))
+        .collect()
 }
 
 fn load(paths: &Paths) -> Result<Config, ExitCode> {
@@ -385,9 +418,20 @@ async fn main() -> ExitCode {
                 }
                 if following.is_some() && now.duration_since(refreshed) >= REFRESH {
                     refreshed = now;
-                    if let Ok((accounts, display)) = stream::watched_named(&run.config, &run.client).await {
+                    if let Ok((mut accounts, display)) = stream::watched_named(&run.config, &run.client).await {
                         // A renamed label is used from the next alert.
                         run.state.display = display;
+                        // An algo enabled, disabled, added or removed.
+                        if let Ok(listed) = stream::algos(&run.client).await {
+                            let switches = run.state.take_algos(&listed, now_ms());
+                            if let Err(e) = run.handled(switches) {
+                                eprintln!("data: {e}");
+                                return ExitCode::from(1);
+                            }
+                        }
+                        accounts.extend(algo_accounts(&run.state));
+                        accounts.sort();
+                        accounts.dedup();
                         if following.as_ref().is_some_and(|f| f.accounts != accounts) {
                             following = None;
                         }

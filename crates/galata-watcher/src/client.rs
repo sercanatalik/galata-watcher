@@ -80,6 +80,32 @@ impl Listed {
     }
 }
 
+/// One algo as galata-markets' registry states it (`GET /v1/algos`,
+/// `add-algo-trade-alerts`): the paper account it trades on, and whether it is
+/// enabled, and who last changed it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct AlgoListed {
+    pub name: String,
+    pub alias: String,
+    pub enabled: bool,
+    #[serde(default)]
+    pub changed_by: String,
+    #[serde(default)]
+    pub changed_at: i64,
+}
+
+impl AlgoListed {
+    /// Its paper account.
+    pub fn account(&self) -> AccountRef {
+        AccountRef::new("paper", &self.alias)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+struct Algos {
+    algos: Vec<AlgoListed>,
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Accounts {
     pub accounts: Vec<Listed>,
@@ -198,6 +224,12 @@ impl Client {
     /// The accounts galata-markets serves the watcher.
     pub async fn accounts(&self) -> Result<Accounts, ClientError> {
         self.json(self.get("/v1/accounts")).await
+    }
+
+    /// The algos galata-markets' registry holds (`add-algo-trade-alerts`).
+    pub async fn algos(&self) -> Result<Vec<AlgoListed>, ClientError> {
+        let listed: Algos = self.json(self.get("/v1/algos")).await?;
+        Ok(listed.algos)
     }
 
     /// Each state kind's newest set for one account.
