@@ -95,7 +95,7 @@ fn held() -> Shared {
     held
 }
 
-/// Tokyo, so the fixture's 05:00 UTC is 14:00 local, outside quiet hours.
+/// Tokyo, so the fixture's 05:00 UTC is 14:00 local.
 async fn setup(extra: Value) -> (Shared, tempfile::TempDir, Paths, Markets) {
     let held = held();
     let url = support::serve(held.clone()).await;
@@ -270,8 +270,8 @@ fn assert_rows_fit(html: &str) {
 async fn nothing_is_asked_when_no_slot_is_due() {
     let (held, _d, paths, m) = setup(json!({})).await;
     held.lock().unwrap().down = true;
-    let quiet = NOW + 12 * 60 * 60 * 1000; // 02:02 in Tokyo
-    assert!(pnl::run(&m, &paths, quiet).await.unwrap().is_none());
+    let past_grace = NOW + 12 * 60_000; // 14:14 in Tokyo
+    assert!(pnl::run(&m, &paths, past_grace).await.unwrap().is_none());
     assert!(held.lock().unwrap().asked.is_empty());
 }
 

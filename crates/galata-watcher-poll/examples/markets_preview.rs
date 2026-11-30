@@ -1,5 +1,5 @@
 //! Print the market update as it would be sent now, ignoring the slot,
-//! quiet hours, the switch and `markets.json`. Reads the configuration in
+//! the switch and `markets.json`. Reads the configuration in
 //! `--data`, and the shared watchlist and prices from galata-markets, with
 //! the token in `--markets-token-file` (`var/secrets/lane/markets_token` by
 //! default), and nothing else; writes nothing.

@@ -1,4 +1,4 @@
-//! The market update: every ten minutes outside the night, each
+//! The market update: every ten minutes, day and night, each
 //! watched market's last price, its change over 24 hours, and how far it
 //! sits below its 24-hour high and above its 24-hour low.
 //!
@@ -47,7 +47,7 @@ pub fn due(config: &Config, watchlist: &[String], sent: &Sent, now_ms: u64) -> O
 }
 
 /// The slot due at `now_ms` while the update is switched on, whatever is
-/// watched: asked before the watchlist is read, so a quiet hour asks
+/// watched: asked before the watchlist is read, so a slot already sent asks
 /// galata-markets nothing.
 fn slot(config: &Config, sent: &Sent, now_ms: u64) -> Option<Slot> {
     if !config.market_update {
@@ -264,7 +264,7 @@ mod tests {
     }
 
     #[test]
-    fn slots_fall_every_ten_minutes_outside_quiet_hours() {
+    fn slots_fall_every_ten_minutes_day_and_night() {
         // London is UTC+0 in November.
         let c = cfg(&["BTC"]);
         let none = Sent::default();
@@ -275,12 +275,12 @@ mod tests {
             ("2026-11-20T14:50:05Z", "2026-11-20T14:50"),
             ("2026-11-20T23:00:05Z", "2026-11-20T23:00"),
             ("2026-11-21T00:50:05Z", "2026-11-21T00:50"),
+            ("2026-11-21T01:00:05Z", "2026-11-21T01:00"),
+            ("2026-11-21T04:20:05Z", "2026-11-21T04:20"),
             ("2026-11-21T04:30:05Z", "2026-11-21T04:30"),
         ] {
             assert_eq!(due_id(&c, &none, at).as_deref(), Some(slot), "{at}");
         }
-        assert_eq!(due_id(&c, &none, "2026-11-21T01:00:05Z"), None, "01:00 is quiet");
-        assert_eq!(due_id(&c, &none, "2026-11-21T04:20:05Z"), None, "04:20 is quiet");
         assert_eq!(due(&c, &btc(), &none, ms("2026-11-20T14:47:00Z")).unwrap().time, "14:40");
     }
 

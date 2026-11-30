@@ -16,7 +16,7 @@
 //! | code | meaning |
 //! |---|---|
 //! | 0 | alerts printed |
-//! | 3 | nothing new (for `--digest`: no digest due; for `--pnl` and `--markets`: no slot due, or quiet hours; for `--moves`: no market moved; for `--services`: nothing new or recovered, health unanswered short of three asks, or no `markets_url`; for `--host`: nothing new or recovered and no status slot due, or the host never measured) |
+//! | 3 | nothing new (for `--digest`: no digest due; for `--pnl` and `--markets`: no slot due; for `--moves`: no market moved; for `--services`: nothing new or recovered, health unanswered short of three asks, or no `markets_url`; for `--host`: nothing new or recovered and no status slot due, or the host never measured) |
 //! | 1 | broken: galata-markets or the data volume failed; nothing saved but health |
 //! | 2 | bad argument, invalid configuration, or no `markets_url` or token when one is needed |
 

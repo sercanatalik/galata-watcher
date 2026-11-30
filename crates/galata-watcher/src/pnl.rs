@@ -1,4 +1,4 @@
-//! The PnL summary: every quarter of an hour outside the night, each watched
+//! The PnL summary: every quarter of an hour, day and night, each watched
 //! account's PnL over rolling 24h, 30D and all-time windows, then each open
 //! position's 24-hour PnL, then the last three trades as a reminder of what
 //! was done.
@@ -10,8 +10,7 @@
 //!
 //! The lane asks at :00, :15, :30 and :45. A summary is due when the
 //! local time (in the digest's zone) is within [`GRACE_MS`] of a slot's
-//! start, the slot starts outside [`QUIET_FROM`]..[`QUIET_UNTIL`], and
-//! `pnl.json` does not already record it. A slot missed is never sent late.
+//! start and `pnl.json` does not already record it. A slot missed is never sent late.
 //!
 //! It keeps its own `pnl.json`, so it never writes another mode's state.
 
@@ -34,10 +33,6 @@ use crate::names;
 use crate::source::{self, Fill, PnlPoint, Position};
 use crate::stream;
 
-/// Quiet hours, local, in minutes after midnight: no slot starting at or
-/// after 01:00 and before 04:30.
-pub const QUIET_FROM: i16 = 60;
-pub const QUIET_UNTIL: i16 = 4 * 60 + 30;
 /// How long after a slot's start it may still be sent.
 pub const GRACE_MS: u64 = 10 * 60 * 1000;
 /// A summary is due every this many minutes of the local hour.
@@ -78,16 +73,13 @@ pub fn due(config: &Config, sent: &Sent, now_ms: u64) -> Option<Slot> {
 
 /// The slot due at `now_ms` for something sent every `every_min` minutes
 /// of the local hour, in `zone`: one that began less than [`GRACE_MS`] ago,
-/// outside quiet hours, and is not the one `sent` records. Shared with the
+/// day or night, and is not the one `sent` records. Shared with the
 /// market update, so both keep the same hours.
 pub fn slot_due(zone: &str, every_min: i8, sent: &Sent, now_ms: u64) -> Option<Slot> {
     let tz = TimeZone::get(zone).ok()?;
     let local = Timestamp::from_millisecond(now_ms as i64).ok()?.to_zoned_datetime(tz);
     let (h, m) = (local.hour(), local.minute());
     let start = m - m % every_min;
-    if (QUIET_FROM..QUIET_UNTIL).contains(&(i16::from(h) * 60 + i16::from(start))) {
-        return None;
-    }
     let into = (m % every_min) as u64 * 60_000 + local.second() as u64 * 1000 + local.millisecond() as u64;
     if into >= GRACE_MS {
         return None;
@@ -598,17 +590,16 @@ mod tests {
     }
 
     #[test]
-    fn slots_fall_every_quarter_hour_outside_quiet_hours() {
+    fn slots_fall_every_quarter_hour_day_and_night() {
         // London is UTC+0 in November.
         let c = cfg("Europe/London");
         let none = Sent::default();
         assert_eq!(due_id(&c, &none, "2026-11-20T23:30:05Z"), slot("2026-11-20T23:30"), "23:30 is sent");
         assert_eq!(due_id(&c, &none, "2026-11-20T14:15:05Z"), slot("2026-11-20T14:15"));
         assert_eq!(due_id(&c, &none, "2026-11-20T14:45:05Z"), slot("2026-11-20T14:45"));
-        assert_eq!(due_id(&c, &none, "2026-11-21T00:45:05Z"), slot("2026-11-21T00:45"), "the last of the night");
-        assert_eq!(due_id(&c, &none, "2026-11-21T01:00:05Z"), None, "01:00 is quiet");
-        assert_eq!(due_id(&c, &none, "2026-11-21T04:15:05Z"), None, "04:15 is quiet");
-        assert_eq!(due_id(&c, &none, "2026-11-21T04:30:05Z"), slot("2026-11-21T04:30"), "the first of the morning");
+        assert_eq!(due_id(&c, &none, "2026-11-21T00:45:05Z"), slot("2026-11-21T00:45"));
+        assert_eq!(due_id(&c, &none, "2026-11-21T01:00:05Z"), slot("2026-11-21T01:00"), "no quiet hours");
+        assert_eq!(due_id(&c, &none, "2026-11-21T04:15:05Z"), slot("2026-11-21T04:15"));
         assert_eq!(due(&c, &none, ms("2026-11-20T14:30:05Z")).unwrap().time, "14:30");
     }
 
@@ -641,13 +632,13 @@ mod tests {
     }
 
     #[test]
-    fn slots_and_quiet_hours_follow_the_configured_zone() {
+    fn slots_follow_the_configured_zone() {
         // New York is UTC-5 in November: 03:30 UTC is 22:30 there.
         let c = cfg("America/New_York");
         let none = Sent::default();
         assert_eq!(due_id(&c, &none, "2026-11-21T03:30:00Z"), slot("2026-11-20T22:30"));
-        assert_eq!(due_id(&c, &none, "2026-11-21T06:00:00Z"), None, "01:00 in New York");
-        assert_eq!(due_id(&c, &none, "2026-11-21T09:00:00Z"), None, "04:00 in New York");
+        assert_eq!(due_id(&c, &none, "2026-11-21T06:00:00Z"), slot("2026-11-21T01:00"));
+        assert_eq!(due_id(&c, &none, "2026-11-21T09:00:00Z"), slot("2026-11-21T04:00"));
         assert_eq!(due_id(&c, &none, "2026-11-21T09:30:00Z"), slot("2026-11-21T04:30"));
     }
 

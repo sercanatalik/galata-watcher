@@ -1,5 +1,5 @@
-//! Print the PnL summary as it would be sent now, ignoring the slot,
-//! quiet hours and `pnl.json`. Reads the configuration in `--data` and
+//! Print the PnL summary as it would be sent now, ignoring the slot
+//! and `pnl.json`. Reads the configuration in `--data` and
 //! galata-markets, with the token in `--markets-token-file`
 //! (`var/secrets/lane/markets_token` by default), and nothing else; writes
 //! nothing.

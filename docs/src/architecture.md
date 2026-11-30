@@ -51,10 +51,9 @@ a value change. Then each open position's
 24-hour PnL, computed as in the digest, a `Closed / other` line that
 makes the positions add up to the 24h figure, and the last three trades
 (fills of one order together, at their average price). It is sent for each slot at
-:00, :15, :30 and :45 in the digest's time zone, except from 01:00 to
-04:30, within ten minutes of the slot's start or not at all. The last slot
+:00, :15, :30 and :45 in the digest's time zone, day and night, within ten minutes of the slot's start or not at all. The last slot
 sent is kept in `pnl.json` on the data volume, so a restart never sends one
-twice. To see one now, outside quiet hours and in a slot's first ten
+twice. To see one now, in a slot's first ten
 minutes:
 
 ```sh
@@ -65,8 +64,8 @@ galata-watcher-poll --data var/data --pnl   # exit 3: no slot due
 watchlist — read from galata-markets' `/v1/watchlist` at each update, the one
 list galata-desk and capture follow too —
 with its last price (the mid, or the mark where there is no mid) and its
-change over 24 hours, every ten minutes (:00, :10, :20 …), with the PnL summary's quiet
-hours, grace and once-per-slot record (`markets.json`). It asks galata-markets
+change over 24 hours, every ten minutes (:00, :10, :20 …), with the PnL summary's
+grace and once-per-slot record (`markets.json`). It asks galata-markets
 for market prices only: each market's price now, and its close a day ago from
 the tape.
 

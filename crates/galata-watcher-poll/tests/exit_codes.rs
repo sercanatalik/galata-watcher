@@ -132,13 +132,6 @@ fn zoned(zone: &str) -> Value {
     json!({"digest": {"time": "07:00", "zone": zone}})
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_summary_in_quiet_hours_exits_3() {
-    let (_held, url) = markets_for_a_summary().await;
-    let dir = data(&url, zoned(&zone_at(2)));
-    assert_eq!(poll(&dir, &["--pnl"]), (3, String::new()));
-}
-
 /// Exit 0 needs the wall clock inside a slot's first ten minutes, which no
 /// zone can arrange; outside them the run must exit 3. The 0 path itself is
 /// covered without a clock by galata-watcher's `tests/pnl.rs`.
@@ -197,10 +190,8 @@ fn update(zone: &str) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_market_update_in_quiet_hours_or_with_nothing_watched_exits_3() {
+async fn a_market_update_with_nothing_watched_exits_3() {
     let (held, url) = markets_for_an_update().await;
-    let quiet = data(&url, update(&zone_at(2)));
-    assert_eq!(poll(&quiet, &["--markets"]), (3, String::new()));
     held.lock().unwrap().watch(&[]);
     let unwatched = data(&url, update(&zone_at(12)));
     assert_eq!(poll(&unwatched, &["--markets"]), (3, String::new()));

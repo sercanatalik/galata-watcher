@@ -85,8 +85,7 @@ A missing digest is the sign that the watcher was down.
 
 ## PnL summary
 
-At :00, :15, :30 and :45 in the digest's time zone, except from 01:00 to
-04:30: each watched account's PnL over 24h, 30D and all-time windows, each
+At :00, :15, :30 and :45 in the digest's time zone, day and night: each watched account's PnL over 24h, 30D and all-time windows, each
 open position's dollar risk (`Δ`) and 24-hour PnL, a `closed / other` line
 that makes the positions add up to the 24h figure, and the last three trades as a reminder of what was
 done. A Hyperliquid account's windows are the venue's own (perps, spot and
@@ -167,8 +166,7 @@ twice, even across a restart. `pnl_summary: false` turns it off.
 
 ## Market update
 
-Every ten minutes in the digest's time zone, except from 01:00 to
-04:30: each market on the watchlist with its last price, its change over
+Every ten minutes in the digest's time zone, day and night: each market on the watchlist with its last price, its change over
 24 hours, and where it sits in its range over the day, in the watchlist's
 order. The watchlist is the shared one, galata-markets' `/v1/watchlist`,
 which galata-desk and capture follow too; its Hyperliquid perpetuals are
