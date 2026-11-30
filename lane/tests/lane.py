@@ -9,6 +9,7 @@ from flows.digest import send_the_digest
 from flows.host import watch_the_host
 from flows.markets import send_the_market_update
 from flows.moves import send_move_alerts
+from flows.options import send_the_options_digest
 from flows.pnl import send_the_pnl_summary
 from flows.services import watch_the_services
 from flows.watch import watch_the_account
@@ -127,6 +128,25 @@ def the_pnl_summary_is_sent_through_the_alert_rule_when_due(tools):
     sent = [c for c in tools.calls("galata-notify") if "--alert-id" in c["argv"]]
     assert [c["argv"][c["argv"].index("--alert-id") + 1] for c in sent] == ["pnl-2026-11-20T14:30"]
     assert [c["stdin"] for c in sent] == ["PnL summary"]
+
+
+def the_options_digest_is_sent_through_the_alert_rule_to_the_book_topic(tools):
+    tools.acts(
+        "galata-watcher-poll",
+        (0, alert_line("options-2026-11-30T08:00", "options_digest", "Options risk · 08:00 UTC", topic="book")),
+    )
+    assert send_the_options_digest() == "sent"
+    [call] = tools.calls("galata-watcher-poll")
+    assert call["argv"] == ["--data", str(_runner.DATA), "--options"]
+    sent = [c for c in tools.calls("galata-notify") if "--alert-id" in c["argv"]]
+    assert [c["argv"][c["argv"].index("--alert-id") + 1] for c in sent] == ["options-2026-11-30T08:00"]
+    assert all(c["argv"][c["argv"].index("--topic") + 1] == "book" for c in sent)
+
+
+def an_options_digest_not_due_sends_nothing(tools):
+    tools.acts("galata-watcher-poll", (3, ""))
+    assert send_the_options_digest() == "not due"
+    assert tools.calls("galata-notify") == []
 
 
 def a_pnl_summary_not_due_sends_nothing(tools):

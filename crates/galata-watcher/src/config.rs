@@ -117,6 +117,10 @@ pub struct Config {
     /// The quarter-hourly PnL summary. On unless set to `false`.
     #[serde(default = "on")]
     pub pnl_summary: bool,
+    /// The eight-hourly options risk digest (`add-options-risk-digest`). On
+    /// unless set to `false`.
+    #[serde(default = "on")]
+    pub options_digest: bool,
     /// The ten-minute market update. On unless set to `false`; nothing
     /// is sent while the watchlist is empty. **The watchlist is the shared
     /// one**, read from galata-markets (`dynamic-watchlist-on-bus`); a
@@ -190,6 +194,7 @@ const TOP_KEYS: &[&str] = &[
     "digest",
     "stop_alerts",
     "pnl_summary",
+    "options_digest",
     "market_update",
     // Accepted and ignored: an older galata-desk writes its watchlist here.
     "watchlist",
@@ -353,6 +358,15 @@ pub fn check(doc: &Value) -> Result<Checked, Vec<String>> {
         }
     };
 
+    let options_digest = match obj.get("options_digest") {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => {
+            problems.push("`options_digest`: must be true or false".into());
+            true
+        }
+    };
+
     let market_update = match obj.get("market_update") {
         None | Some(Value::Null) => true,
         Some(Value::Bool(b)) => *b,
@@ -433,6 +447,7 @@ pub fn check(doc: &Value) -> Result<Checked, Vec<String>> {
                 digest,
                 stop_alerts,
                 pnl_summary,
+                options_digest,
                 market_update,
                 move_alerts,
                 move_pct,
@@ -742,6 +757,17 @@ mod tests {
         assert!(check(&doc).unwrap().config.stop_alerts, "an earlier watcher's empty map");
         doc["stop_alerts"] = json!({"SOL": false});
         assert_eq!(check(&doc).unwrap_err(), ["`stop_alerts`: must be true or false"]);
+    }
+
+    #[test]
+    fn the_options_digest_is_one_switch_on_by_default() {
+        let doc = valid();
+        assert!(check(&doc).unwrap().config.options_digest, "absent reads on");
+        let mut off = doc.clone();
+        off["options_digest"] = json!(false);
+        assert!(!check(&off).unwrap().config.options_digest);
+        off["options_digest"] = json!("sometimes");
+        assert_eq!(check(&off).unwrap_err(), ["`options_digest`: must be true or false"]);
     }
 
     #[test]

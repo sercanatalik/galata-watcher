@@ -235,7 +235,7 @@ pub fn counts(paths: &Paths, since_ms: u64) -> io::Result<(usize, usize)> {
         .collect();
     let recent: Vec<&Alert> = alerts
         .iter()
-        .filter(|a| !matches!(a.kind, Kind::Digest | Kind::PnlSummary) && a.detected_ms > since_ms)
+        .filter(|a| !matches!(a.kind, Kind::Digest | Kind::PnlSummary | Kind::OptionsDigest) && a.detected_ms > since_ms)
         .collect();
     let undelivered = recent.iter().filter(|a| !delivered.contains(&a.id)).count();
     Ok((recent.len(), undelivered))
@@ -483,7 +483,7 @@ mod tests {
             html: None,
             account: None,
         };
-        for a in [mk("old", Kind::StopLoss, 5), mk("a", Kind::StopLoss, 20), mk("b", Kind::Level, 30), mk("digest-x", Kind::Digest, 40), mk("pnl-x", Kind::PnlSummary, 50)] {
+        for a in [mk("old", Kind::StopLoss, 5), mk("a", Kind::StopLoss, 20), mk("b", Kind::Level, 30), mk("digest-x", Kind::Digest, 40), mk("pnl-x", Kind::PnlSummary, 50), mk("options-x", Kind::OptionsDigest, 60)] {
             files::append_line(&paths.alerts(), &a).unwrap();
         }
         files::append_line(&paths.deliveries(), &Delivery { alert_id: "a".into(), delivered: true, at_ms: 21, error: None }).unwrap();

@@ -30,6 +30,8 @@ pub enum Kind {
     Digest,
     /// The quarter-hourly PnL summary.
     PnlSummary,
+    /// The eight-hourly options risk digest (`add-options-risk-digest`).
+    OptionsDigest,
     /// The ten-minute market update: watched markets' prices.
     MarketUpdate,
     /// Watched markets that moved the set step from their pinned price.
@@ -71,7 +73,7 @@ impl Kind {
             | Kind::NearLiquidation
             | Kind::Level => Topic::Risk,
             Kind::MarketUpdate | Kind::PriceMove => Topic::Markets,
-            Kind::Digest | Kind::PnlSummary => Topic::Book,
+            Kind::Digest | Kind::PnlSummary | Kind::OptionsDigest => Topic::Book,
             Kind::HealthFinding | Kind::HealthRecovered | Kind::HealthUnreadable | Kind::HealthReadable => Topic::Ops,
             Kind::HostStatus | Kind::HostFinding | Kind::HostRecovered => Topic::Ops,
         }
@@ -403,6 +405,7 @@ mod tests {
             ("market_update", "markets"),
             ("price_move", "markets"),
             ("pnl_summary", "book"),
+            ("options_digest", "book"),
             ("digest", "book"),
             ("health_finding", "ops"),
             ("health_recovered", "ops"),
@@ -494,6 +497,7 @@ mod tests {
         assert_eq!(Kind::StopLoss.event_name(), "account.stop_loss");
         assert_eq!(Kind::NearLiquidation.event_name(), "account.near_liquidation");
         assert_eq!(Kind::PnlSummary.event_name(), "account.pnl_summary");
+        assert_eq!(Kind::OptionsDigest.event_name(), "account.options_digest");
         assert_eq!(Kind::MarketUpdate.event_name(), "account.market_update");
         assert_eq!(Kind::PriceMove.event_name(), "account.price_move");
     }

@@ -64,6 +64,11 @@ impl Paths {
     pub fn host(&self) -> PathBuf {
         self.root.join("host.json")
     }
+    /// Written by the poll's options mode only: the last options risk digest
+    /// sent, and the figures it showed (`add-options-risk-digest`).
+    pub fn options(&self) -> PathBuf {
+        self.root.join("options.json")
+    }
     /// Written by galata-watcher-stream only: the last account event
     /// handled, and what it holds and remembers (`stream::StreamState`).
     pub fn stream(&self) -> PathBuf {

@@ -162,7 +162,7 @@ async fn a_due_summary_prints_one_alert_and_exits_0_then_3() {
 
 #[test]
 fn two_modes_together_exit_2() {
-    for modes in [["--digest", "--pnl"], ["--pnl", "--markets"], ["--digest", "--markets"], ["--markets", "--moves"], ["--moves", "--services"], ["--services", "--host"]] {
+    for modes in [["--digest", "--pnl"], ["--pnl", "--markets"], ["--digest", "--markets"], ["--markets", "--moves"], ["--moves", "--services"], ["--services", "--host"], ["--pnl", "--options"], ["--options", "--host"]] {
         let out = Command::new(env!("CARGO_BIN_EXE_galata-watcher-poll"))
             .args(["--data", "/nonexistent"])
             .args(modes)
@@ -173,6 +173,18 @@ fn two_modes_together_exit_2() {
 }
 
 /// galata-markets serving BTC now, and a day ago on the tape.
+/// The options digest switched off is quiet whatever the hour: exit 3,
+/// nothing printed, nothing kept. The exit-0 path needs the wall clock in a
+/// UTC slot's first fifteen minutes, and is covered with a clock by
+/// galata-watcher's `tests/options.rs`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_options_digest_switched_off_exits_3() {
+    let (_held, url) = markets().await;
+    let dir = data(&url, json!({"options_digest": false}));
+    assert_eq!(poll(&dir, &["--options"]), (3, String::new()));
+    assert!(!dir.path().join("options.json").exists());
+}
+
 async fn markets_for_an_update() -> (Shared, String) {
     let (held, url) = markets().await;
     {

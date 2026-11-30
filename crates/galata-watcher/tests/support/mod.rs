@@ -44,6 +44,9 @@ pub struct Held {
     pub candles: BTreeMap<String, Vec<Value>>,
     /// The shared watchlist's rows, as `/v1/watchlist` gives them.
     pub watchlist: Vec<Value>,
+    /// `/v1/risk`'s answer; `None` answers 404, as galata-markets does
+    /// before galata-risk has measured.
+    pub risk: Option<Value>,
     pub down: bool,
     pub asked: Vec<String>,
 }
@@ -111,7 +114,20 @@ pub async fn serve(held: Shared) -> String {
     let log = held.clone();
     let (a, n, h, p, c) = (held.clone(), held.clone(), held.clone(), held.clone(), held.clone());
     let w = held.clone();
+    let r = held.clone();
     let app = Router::new()
+        .route(
+            "/v1/risk",
+            get(move || {
+                let held = r.clone();
+                async move {
+                    match held.lock().unwrap().risk.clone() {
+                        Some(answer) => axum::Json(answer).into_response(),
+                        None => axum::http::StatusCode::NOT_FOUND.into_response(),
+                    }
+                }
+            }),
+        )
         .route(
             "/v1/watchlist",
             get(move || {

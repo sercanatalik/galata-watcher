@@ -11,6 +11,7 @@ pub mod digest;
 pub mod files;
 pub mod host;
 pub mod nearliq;
+pub mod options;
 pub mod pnl;
 pub mod risk;
 pub mod levels;

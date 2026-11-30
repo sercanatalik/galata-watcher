@@ -2,7 +2,7 @@
 //! what is new.
 //!
 //! ```text
-//! galata-watcher-poll --data /data [--digest | --pnl | --markets | --moves | --services | --host] [--markets-token-file /run/secrets/markets_token]
+//! galata-watcher-poll --data /data [--digest | --pnl | --options | --markets | --moves | --services | --host] [--markets-token-file /run/secrets/markets_token]
 //! ```
 //!
 //! Without a mode it judges the call levels. Take-profits, stop-losses and
@@ -16,7 +16,7 @@
 //! | code | meaning |
 //! |---|---|
 //! | 0 | alerts printed |
-//! | 3 | nothing new (for `--digest`: no digest due; for `--pnl` and `--markets`: no slot due; for `--moves`: no market moved; for `--services`: nothing new or recovered, health unanswered short of three asks, or no `markets_url`; for `--host`: nothing new or recovered and no status slot due, or the host never measured) |
+//! | 3 | nothing new (for `--digest`: no digest due; for `--pnl` and `--markets`: no slot due; for `--moves`: no market moved; for `--services`: nothing new or recovered, health unanswered short of three asks, or no `markets_url`; for `--host`: nothing new or recovered and no status slot due, or the host never measured; for `--options`: no slot due, the digest switched off, or no measurement yet) |
 //! | 1 | broken: galata-markets or the data volume failed; nothing saved but health |
 //! | 2 | bad argument, invalid configuration, or no `markets_url` or token when one is needed |
 
@@ -30,6 +30,7 @@ use galata_watcher::digest;
 use galata_watcher::host;
 use galata_watcher::markets;
 use galata_watcher::moves;
+use galata_watcher::options;
 use galata_watcher::pnl;
 use galata_watcher::services;
 use galata_watcher::files::Paths;
@@ -38,6 +39,7 @@ struct Args {
     data: String,
     digest: bool,
     pnl: bool,
+    options: bool,
     markets: bool,
     moves: bool,
     services: bool,
@@ -49,6 +51,7 @@ fn parse_args() -> Result<Args, String> {
     let mut data = None;
     let mut digest = false;
     let mut pnl = false;
+    let mut options = false;
     let mut markets = false;
     let mut moves = false;
     let mut services = false;
@@ -60,24 +63,26 @@ fn parse_args() -> Result<Args, String> {
             "--data" => data = it.next(),
             "--digest" => digest = true,
             "--pnl" => pnl = true,
+            "--options" => options = true,
             "--markets" => markets = true,
             "--moves" => moves = true,
             "--services" => services = true,
             "--host" => host = true,
             "--markets-token-file" => markets_token_file = it.next().ok_or("--markets-token-file needs a path")?,
             "--help" | "-h" => {
-                return Err("usage: galata-watcher-poll --data DIR [--digest | --pnl | --markets | --moves | --services | --host] [--markets-token-file PATH]".into());
+                return Err("usage: galata-watcher-poll --data DIR [--digest | --pnl | --options | --markets | --moves | --services | --host] [--markets-token-file PATH]".into());
             }
             other => return Err(format!("unknown argument `{other}`")),
         }
     }
-    if [digest, pnl, markets, moves, services, host].iter().filter(|on| **on).count() > 1 {
-        return Err("--digest, --pnl, --markets, --moves, --services and --host are separate runs".into());
+    if [digest, pnl, options, markets, moves, services, host].iter().filter(|on| **on).count() > 1 {
+        return Err("--digest, --pnl, --options, --markets, --moves, --services and --host are separate runs".into());
     }
     Ok(Args {
         data: data.ok_or("--data is required")?,
         digest,
         pnl,
+        options,
         markets,
         moves,
         services,
@@ -182,6 +187,26 @@ async fn main() -> ExitCode {
             Ok(None) => ExitCode::from(3),
             Ok(Some(outcome)) => {
                 if let Err(e) = print(std::slice::from_ref(&outcome.alert)).and_then(|_| pnl::commit(&paths, &outcome)) {
+                    eprintln!("data: {e}");
+                    return ExitCode::from(1);
+                }
+                ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                code(&e)
+            }
+        };
+    }
+
+    // The options risk digest, every eight hours UTC
+    // (`add-options-risk-digest`). Its state is kept only once its alerts are
+    // printed; galata-markets failing is exit 1, and the slot is asked again.
+    if args.options {
+        return match options::run(&galata, &paths, now).await {
+            Ok(None) => ExitCode::from(3),
+            Ok(Some(outcome)) => {
+                if let Err(e) = print(&outcome.alerts).and_then(|_| options::commit(&paths, &outcome)) {
                     eprintln!("data: {e}");
                     return ExitCode::from(1);
                 }
