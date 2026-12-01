@@ -21,6 +21,7 @@ use crate::client::{self, Client};
 use crate::daypnl::{self, short};
 use crate::message::{Align, Fit, Message, text as words};
 use crate::names;
+use crate::risk::{self, BookRisk};
 use crate::source::Position;
 
 /// One position an algo holds.
@@ -38,18 +39,28 @@ pub struct Holding {
 /// Hyperliquid's builder dex, left off a name as the summary's trades do.
 const XYZ: &str = "xyz:";
 
-/// The algos' positions: `None` where they could not be read.
-pub type Algos = Option<Vec<Holding>>;
+/// The algos' positions and each holding algo's own risk.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct AlgoBook {
+    pub holdings: Vec<Holding>,
+    /// Each algo holding a position, with its paper account's measurement
+    /// (`/v1/risk/paper/{alias}`): measured apart from the book, never in it.
+    pub risk: Vec<(String, BookRisk)>,
+}
 
-/// Every registered algo's open positions, in the registry's order.
-pub async fn fetch(client: &Client) -> Algos {
+/// The algos' positions: `None` where they could not be read.
+pub type Algos = Option<AlgoBook>;
+
+/// Every registered algo's open positions, in the registry's order, and
+/// the risk of each that holds one.
+pub async fn fetch(client: &Client, now_ms: u64) -> Algos {
     let listed = match client.algos().await {
         Ok(listed) => listed,
         // A galata-markets that predates the registry has no algos.
-        Err(client::ClientError::Refused { status: 404, .. }) => return Some(Vec::new()),
+        Err(client::ClientError::Refused { status: 404, .. }) => return Some(AlgoBook::default()),
         Err(_) => return None,
     };
-    let mut out = Vec::new();
+    let mut out = AlgoBook::default();
     for algo in listed {
         let account = algo.account();
         let now = match client.now(&account).await {
@@ -59,10 +70,13 @@ pub async fn fetch(client: &Client) -> Algos {
             Err(_) => return None,
         };
         let Some(set) = now.kinds.get("positions") else { continue };
-        for row in &set.rows {
-            if let Some(h) = holding(&algo.name, row) {
-                out.push(h);
-            }
+        let before = out.holdings.len();
+        out.holdings.extend(set.rows.iter().filter_map(|row| holding(&algo.name, row)));
+        if out.holdings.len() > before {
+            // Its own book's risk; one that cannot be had is said.
+            let path = format!("/v1/risk/paper/{}", algo.alias);
+            let answer = client.get_json::<serde_json::Value>(&path, &[]).await.ok();
+            out.risk.push((algo.name.clone(), risk::read(answer.as_ref(), now_ms)));
         }
     }
     Some(out)
@@ -80,6 +94,20 @@ fn holding(algo: &str, row: &client::Row) -> Option<Holding> {
         value: mark.map(|m| size * m),
         unrealised: client::dec(row, "unrealised_pnl").or_else(|| client::dec(row, "unrealized_pnl")),
     })
+}
+
+/// One algo's own risk in a line: its VaR and gross, as its paper account is
+/// measured apart from the book.
+pub fn risk_line(name: &str, r: &BookRisk) -> String {
+    match r {
+        BookRisk::Measured { var_99_usd, gross_usd, stale_min, .. } => {
+            let gross = gross_usd.map_or(String::new(), |g| format!(", gross {}", risk::dollars(g)));
+            let stale = stale_min.map_or(String::new(), |m| format!(" ({m}m old)"));
+            format!("{name}: VaR 99% {}{gross}{stale}", risk::dollars(*var_99_usd))
+        }
+        BookRisk::Unmeasured { why, .. } => format!("{name}: risk not measured: {why}"),
+        BookRisk::Unavailable => format!("{name}: risk unavailable"),
+    }
 }
 
 /// The asset a market is in, for netting.
@@ -109,7 +137,7 @@ pub fn net(book: &[Position], underlying_marks: &HashMap<String, Decimal>, algos
 
 /// The summary with the algos' positions and the net position beneath it.
 pub fn with_algos(m: Message, algos: &Algos, book: &[Position], underlying_marks: &HashMap<String, Decimal>, width: usize) -> Message {
-    let Some(algos) = algos else {
+    let Some(AlgoBook { holdings: algos, risk }) = algos else {
         return m.line(vec![words("Algos: could not be read.")]);
     };
     if algos.is_empty() {
@@ -133,7 +161,10 @@ pub fn with_algos(m: Message, algos: &Algos, book: &[Position], underlying_marks
         let unrealised: Option<Decimal> = algos.iter().map(|h| h.unrealised).sum();
         rows.push(vec![" total".into(), amount(value), amount(unrealised)]);
     }
-    let m = m.heading("Algos ($)").table_fit(rows, &[Align::Left, Align::Right, Align::Right], 1, fit);
+    let mut m = m.heading("Algos ($)").table_fit(rows, &[Align::Left, Align::Right, Align::Right], 1, fit);
+    for (name, r) in risk {
+        m = m.line(vec![words(risk_line(name, r))]);
+    }
 
     let mut rows: Vec<Vec<String>> = vec![vec![String::new(), "Book".into(), "Algos".into(), "Net".into()]];
     let mut totals = (Decimal::ZERO, Decimal::ZERO);
@@ -168,6 +199,25 @@ mod tests {
         }
     }
 
+    fn measured(var: f64, gross: Option<f64>, stale_min: Option<u64>) -> BookRisk {
+        risk::read(
+            Some(&serde_json::json!({"measurement": {
+                "var_99_usd": var, "gross_usd": gross,
+                "measured_at": 10_000_000_000i64 - stale_min.map_or(0, |m| m as i64 * 60_000_000),
+            }})),
+            10_000_000,
+        )
+    }
+
+    #[test]
+    fn an_algos_own_risk_is_one_line_and_what_cannot_be_had_is_said() {
+        assert_eq!(risk_line("a1", &measured(179.4, Some(4044.4), None)), "a1: VaR 99% $179, gross $4,044");
+        assert_eq!(risk_line("a1", &measured(179.4, None, Some(20))), "a1: VaR 99% $179 (20m old)");
+        assert_eq!(risk_line("a1", &BookRisk::Unavailable), "a1: risk unavailable");
+        let unmeasured = BookRisk::Unmeasured { what: "BTC".into(), why: "no price".into() };
+        assert_eq!(risk_line("a1", &unmeasured), "a1: risk not measured: no price");
+    }
+
     fn algo(name: &str, market: &str, value: &str, upnl: &str) -> Holding {
         Holding { algo: name.into(), market: market.into(), value: Some(d(value)), unrealised: Some(d(upnl)) }
     }
@@ -197,12 +247,16 @@ mod tests {
     #[test]
     fn the_summary_lists_each_algos_positions_then_the_net_within_its_width() {
         let book = vec![book("BTC", "0.1", "60000")];
-        let algos = Some(vec![algo("a1", "BTC", "-2004.75", "-5.2"), algo("a1", "xyz:SKHX", "1012.49", "8.12")]);
+        let algos = Some(AlgoBook {
+            holdings: vec![algo("a1", "BTC", "-2004.75", "-5.2"), algo("a1", "xyz:SKHX", "1012.49", "8.12")],
+            risk: vec![("a1".into(), measured(179.4, Some(4044.4), None))],
+        });
         let text = with_algos(Message::new(), &algos, &book, &HashMap::new(), 32).plain();
         for want in ["Algos ($)", "a1", " BTC", "-2,005", "+8", " total", "-992", "+3", "Net Δ ($)", "+3,995", "+5,008"] {
             assert!(text.contains(want), "{want:?} missing from:\n{text}");
         }
         assert!(!text.contains("xyz:"), "{text}");
+        assert!(text.contains("a1: VaR 99% $179, gross $4,044"), "{text}");
         assert!(!text.contains("+0"), "a side holding nothing is blank:\n{text}");
         let lines: Vec<&str> = text.lines().filter(|l| l.contains("BTC") || l.contains("total")).collect();
         assert!(lines.iter().all(|l| l.chars().count() <= 32), "{lines:?}");
@@ -210,7 +264,7 @@ mod tests {
 
     #[test]
     fn no_algo_positions_add_nothing_and_an_unreadable_registry_is_said() {
-        let none = with_algos(Message::new().line(vec![words("x")]), &Some(vec![]), &[], &HashMap::new(), 32).plain();
+        let none = with_algos(Message::new().line(vec![words("x")]), &Some(AlgoBook::default()), &[], &HashMap::new(), 32).plain();
         assert_eq!(none.trim(), "x");
         let unread = with_algos(Message::new(), &None, &[], &HashMap::new(), 32).plain();
         assert!(unread.contains("Algos: could not be read."));

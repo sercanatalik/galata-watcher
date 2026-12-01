@@ -218,7 +218,7 @@ pub async fn fetch(client: &Client, now_ms: u64) -> BookRisk {
     }
 }
 
-fn dollars(v: f64) -> String {
+pub(crate) fn dollars(v: f64) -> String {
     Decimal::from_f64(v.abs()).map_or_else(
         || format!("${v:.0}"),
         |d| format!("${}", alert::amount(d.round())),

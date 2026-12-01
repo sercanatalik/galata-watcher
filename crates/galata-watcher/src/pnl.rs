@@ -490,7 +490,7 @@ pub async fn run(galata: &check::Markets, paths: &Paths, now_ms: u64) -> Result<
     let book_risk = crate::risk::fetch(client, now_ms).await;
     // The algos' positions and the net across book and algos
     // (summary-algos-net): unreadable is said, never a failed summary.
-    let algos = crate::algobook::fetch(client).await;
+    let algos = crate::algobook::fetch(client, now_ms).await;
     let body = message_named(&slot.time, &all_windows, &positions, &pnl, &trades, &underlying_marks, &display);
     let body = crate::algobook::with_algos(body, &algos, &positions, &underlying_marks, WIDTH);
     let body = crate::risk::with_risk(body, &book_risk);

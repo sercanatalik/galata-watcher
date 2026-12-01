@@ -118,6 +118,7 @@ a1
  BTC           -2,000   -1
  HYPE          +1,002   +2
  total           -998   +1
+a1: VaR 99% $95, gross $3,002
 Net Δ ($)
           Book  Algos    Net
 BTC     +30.0k -2,000 +28.0k
@@ -138,7 +139,10 @@ Diversification          $1,000
 
 **Algos ($)** lists each registered algo's open positions, from its paper
 account, under the algo's name: each one's dollar risk (`Δ`, size times
-mark) and its unrealised PnL, with a total where there is more than one. Then
+mark) and its unrealised PnL, with a total where there is more than one, then a
+line per algo with its own 1-day VaR at 99% and gross, from galata-risk's
+measurement of its paper account (`/v1/risk/paper/{alias}`), which is apart
+from the book's: `risk unavailable` where it cannot be had. Then
 **Net Δ ($)** nets the book and the algos per underlying: a market's name
 less its dex prefix and a perpetual's `-PERP`, an option counted in its
 underlying (`ETH 2400P` nets as `ETH`), a side holding none of it left blank.

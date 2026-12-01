@@ -125,7 +125,8 @@ account's name, each with two figures in dollars:
   price a day ago is its own mark in the account's recorded positions then.
 
 After the last trades, `Algos ($)` lists each registered algo's open
-positions from its paper account, with `Δ` and unrealised PnL, and
+positions from its paper account, with `Δ` and unrealised PnL, and each
+algo's own VaR and gross as galata-risk measures its paper account, and
 `Net Δ ($)` nets the book and the algos per underlying. Neither is sent when
 no algo holds a position.
 
