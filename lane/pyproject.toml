@@ -7,8 +7,10 @@
 #
 # cereyan 3.4 or later: it reaps the engines it retires and stops pool churn
 # (2.3.1 filled the container with zombies, 2026-11-30), splits processors
-# from warm engines, and lets watch-the-stream hold no processor. Capped
-# below 4: the lane leans on `Cron`, code rules and `after_consecutive`, and
+# from warm engines, and lets watch-the-stream hold no processor. 3.4.2 or
+# later: 3.4.0 dropped every concurrency slot on a restart, so twelve
+# watch-the-stream runs held the whole pool for seven hours (2026-12-01),
+# and 3.4.2 stops a run cancelled as an engine takes it. Capped below 4: the lane leans on `Cron`, code rules and `after_consecutive`, and
 # a major bump is where those move.
 
 [project]
@@ -16,7 +18,7 @@ name = "galata-watcher-lane"
 version = "0.1.0"
 description = "The schedule and alert rules of galata-watcher"
 requires-python = ">=3.11"
-dependencies = ["cereyan>=3.4.0,<4"]
+dependencies = ["cereyan>=3.4.2,<4"]
 
 [dependency-groups]
 dev = ["pytest>=8"]

@@ -4,15 +4,15 @@ requires-python = ">=3.11"
 
 [[package]]
 name = "cereyan"
-version = "3.4.0"
+version = "3.4.2"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/99/2a/cbba9664b5d47bf74be180121fced2d41dadafb8b967e3d99bc9c6106dd2/cereyan-3.4.0.tar.gz", hash = "sha256:4b30ce3f2bbafbda7ec08e3eae2701dbd683dbb992f48e492ed52f7f5c051444", size = 632105, upload-time = "2026-11-30T17:06:33.226Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a6/92/7f031d2c34dfdf2562cab67bd53cbe3bb5ab56a4fabe64be1f18adc471f1/cereyan-3.4.2.tar.gz", hash = "sha256:5550f0b197cb021e393452a8fa0b1ca2336416f505b5a3f596e2b7b1baa46ea6", size = 638841, upload-time = "2026-11-30T23:53:15.608Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/3b/f2/678bcb486d9a719a3d44b58d6c01c5f229deb9cfb8831d9d72debbc5094e/cereyan-3.4.0-cp311-abi3-macosx_10_12_x86_64.whl", hash = "sha256:83c84db86ed9cfa3d2861339e0405b9b1e025403ebfaa1cccae5a634236d3942", size = 8751759, upload-time = "2026-11-30T17:06:14.411Z" },
-    { url = "https://files.pythonhosted.org/packages/7e/79/0db4094bf0c79c17efccab433f4aeb2f46c1667d025233fd42f45b8d2f8a/cereyan-3.4.0-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:cf45d83e091af7bf415c202f9072d3dca50b1f304336672e1c7cc3b205cf5f4e", size = 8358152, upload-time = "2026-11-30T17:06:17.12Z" },
-    { url = "https://files.pythonhosted.org/packages/30/f9/005da11c0eed349878b526279dd4c018aab739959b47913b12a8f5b50895/cereyan-3.4.0-cp311-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:b858162f500f082c70cdfb229402e7ea24c60b1e477d47d2e0b507cc3750aa25", size = 8619873, upload-time = "2026-11-30T17:06:18.878Z" },
-    { url = "https://files.pythonhosted.org/packages/c3/14/b54a68df0e8ea436e6543cfcaa5f6941c250bed59a16c5bb4a50a714077b/cereyan-3.4.0-cp311-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:b27f2dec0e067749cbb9d56878b8f46cd3af1ae0bde1b9d74271715b18b83c37", size = 9065916, upload-time = "2026-11-30T17:06:21.184Z" },
-    { url = "https://files.pythonhosted.org/packages/00/4f/ee1490784b188500b10228e91f82c8ce5a843cd76f2efa2bff12ae1da96f/cereyan-3.4.0-cp311-abi3-win_amd64.whl", hash = "sha256:043aab5c5c20c31ce7d9029124a4b68cb4cfb9e868b34c126495c95a5e1f9f0c", size = 9105091, upload-time = "2026-11-30T17:06:24.142Z" },
+    { url = "https://files.pythonhosted.org/packages/1b/0a/92633821db1c7c341b8fc9a8b00dc2fa4a0b4530df9b41cd3cd90a7a091b/cereyan-3.4.2-cp311-abi3-macosx_10_12_x86_64.whl", hash = "sha256:ea281a434151340e63980b289722316cad8cb08a46fa26e533e6b2420bd4bbc5", size = 8755346, upload-time = "2026-11-30T23:53:06.297Z" },
+    { url = "https://files.pythonhosted.org/packages/e4/a0/6776ee99e6bf2958bd0df251e58e7c02e187104db283b4fc4388c20c5a7d/cereyan-3.4.2-cp311-abi3-macosx_11_0_arm64.whl", hash = "sha256:8fc643b426c270772a280546447a629f406c29ae76c1fdc97f89f15b2dfdfecc", size = 8358588, upload-time = "2026-11-30T23:53:08.303Z" },
+    { url = "https://files.pythonhosted.org/packages/90/f6/86fb43d2eb2ab43b2e4b636a5ba52637542924afbc2a440a1f2daabe8cd2/cereyan-3.4.2-cp311-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:856e1dd0542b38c0855a07d4d9b7d3994bf2b891bab3cd42e45e98c0745088e5", size = 8620731, upload-time = "2026-11-30T23:53:09.988Z" },
+    { url = "https://files.pythonhosted.org/packages/36/d9/edf24f0c9a0ccd28abbe28a6264096cd4caf13a034547f64d4bbcb8daeec/cereyan-3.4.2-cp311-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:aa8e42220fb6e87520a6e6ede70c903450746df79633f8f7c95ac45130fe0458", size = 9070377, upload-time = "2026-11-30T23:53:11.846Z" },
+    { url = "https://files.pythonhosted.org/packages/aa/ed/2aad98bdda474248acb3e44ae4ccede19ee53c271525c58f1d160175c88d/cereyan-3.4.2-cp311-abi3-win_amd64.whl", hash = "sha256:2cda0d9b2782cdec5e30bf05c78f7600c05c5deaaf4582fc1513c2f11edb39d3", size = 9108469, upload-time = "2026-11-30T23:53:13.707Z" },
 ]
 
 [[package]]
@@ -38,7 +38,7 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "cereyan", specifier = ">=3.4.0,<4" }]
+requires-dist = [{ name = "cereyan", specifier = ">=3.4.2,<4" }]
 
 [package.metadata.requires-dev]
 dev = [{ name = "pytest", specifier = ">=8" }]
