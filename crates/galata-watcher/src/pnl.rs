@@ -429,8 +429,10 @@ pub fn message_full(
             }
             rows.push(vec![display.of(account).to_string()]);
             for p in &own {
+                // Without its `xyz:` dex prefix, as a trade is named.
+                let name = &names[&p.market];
                 rows.push(vec![
-                    format!(" {}", names[&p.market]),
+                    format!(" {}", name.strip_prefix(XYZ).unwrap_or(name)),
                     short(daypnl::delta_usd(p, underlying_marks)),
                     short(pnl.get(&daypnl::key(p)).copied()),
                 ]);
@@ -982,6 +984,13 @@ mod tests {
         };
         assert!(t(Side::Buy, "60", "83.05", "84.05").ends_with("\n1h CL +4,983 @83.05 +60"), "{}", t(Side::Buy, "60", "83.05", "84.05"));
         assert!(t(Side::Sell, "250", "64", "64").ends_with("\n1h CL -16.0k @64 +0"), "{}", t(Side::Sell, "250", "64", "64"));
+    }
+
+    #[test]
+    fn a_position_drops_the_xyz_prefix_as_a_trade_does() {
+        let t = text("14:30", &one(windows("1", "2", "3")), &[position("xyz:GOLD", "2")], &HashMap::new(), &[]);
+        assert!(t.contains("\nmain\n GOLD +200 n/a"), "{t}");
+        assert!(!t.contains("xyz:"), "{t}");
     }
 
     #[test]

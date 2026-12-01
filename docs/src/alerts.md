@@ -165,7 +165,8 @@ notional (size times average price, positive bought, negative sold), its
 average price (to five significant figures) and what it has made since at
 its market's mark now: the held position's mark, else Hyperliquid's. A
 Derive market no longer held has no mark and reads `n/a`. A market drops its
-`xyz:` prefix here (`BRENTOIL`, not `xyz:BRENTOIL`), so its name fits. A
+`xyz:` prefix here (`BRENTOIL`, not `xyz:BRENTOIL`), so its name fits, as it
+does under Open positions. A
 Hyperliquid spot pair, which the venue names by index (`@107`), reads as its
 base and `sp` where quoted in USDC (`HYPE sp`), from galata-markets' spot
 pairs, and is marked by them where their mark is no more than ten minutes
