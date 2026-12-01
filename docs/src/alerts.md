@@ -112,6 +112,18 @@ Last trades ($)
  9m BTC +0.05 @59,300  +40
  1h ETH    -2 @3,012   -88
  2d BTC  +0.5 @58,410 +845
+Algos ($)
+                    Δ uPnL
+a1
+ BTC           -2,000   -1
+ HYPE          +1,002   +2
+ total           -998   +1
+Net Δ ($)
+          Book  Algos    Net
+BTC     +30.0k -2,000 +28.0k
+ETH      -362         -362
+HYPE           +1,002 +1,002
+total   +29.6k   -998 +28.6k
 Book risk
 1-day VaR 99%         $1,250
 Gross                $48,211
@@ -123,6 +135,17 @@ trend            $1,500    150%
 carry             -$500    -50%
 Diversification          $1,000
 ```
+
+**Algos ($)** lists each registered algo's open positions, from its paper
+account, under the algo's name: each one's dollar risk (`Δ`, size times
+mark) and its unrealised PnL, with a total where there is more than one. Then
+**Net Δ ($)** nets the book and the algos per underlying: a market's name
+less its dex prefix and a perpetual's `-PERP`, an option counted in its
+underlying (`ETH 2400P` nets as `ETH`), a side holding none of it left blank.
+With no algo holding a position neither table is sent; a registry or account
+that cannot be read reads `Algos: could not be read.`, and the rest of the
+summary is sent as ever. Paper accounts stay out of the book's own windows,
+positions and digest.
 
 In **Last trades ($)** each trade reads its age, its market, its size
 (positive bought, negative sold, to four significant figures), its average

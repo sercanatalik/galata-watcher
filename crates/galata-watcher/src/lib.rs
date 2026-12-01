@@ -3,6 +3,7 @@
 //! tested here. [`client`] is the only part that asks anything of a network.
 
 pub mod alert;
+pub mod algobook;
 pub mod check;
 pub mod client;
 pub mod config;

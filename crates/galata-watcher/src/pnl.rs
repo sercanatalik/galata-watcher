@@ -1,7 +1,8 @@
 //! The PnL summary: every quarter of an hour, day and night, each watched
 //! account's PnL over rolling 24h, 30D and all-time windows, then each open
 //! position's 24-hour PnL, then the last three trades as a reminder of what
-//! was done.
+//! was done, then the algos' positions and the net position across book and
+//! algos ([`crate::algobook`]).
 //!
 //! **Each account's windows** (`pnl-summary`, design D7): Hyperliquid's as
 //! the venue states them; Derive's as the change in the subaccount's
@@ -487,7 +488,12 @@ pub async fn run(galata: &check::Markets, paths: &Paths, now_ms: u64) -> Result<
     // The book's risk across every venue (add-risk-controls): asked once,
     // and an answer that cannot be had is said, never a failed summary.
     let book_risk = crate::risk::fetch(client, now_ms).await;
-    let body = crate::risk::with_risk(message_named(&slot.time, &all_windows, &positions, &pnl, &trades, &underlying_marks, &display), &book_risk);
+    // The algos' positions and the net across book and algos
+    // (summary-algos-net): unreadable is said, never a failed summary.
+    let algos = crate::algobook::fetch(client).await;
+    let body = message_named(&slot.time, &all_windows, &positions, &pnl, &trades, &underlying_marks, &display);
+    let body = crate::algobook::with_algos(body, &algos, &positions, &underlying_marks, WIDTH);
+    let body = crate::risk::with_risk(body, &book_risk);
     Ok(Some(Outcome {
         alert: Alert {
             id: format!("pnl-{}", slot.id),

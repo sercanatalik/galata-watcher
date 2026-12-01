@@ -124,6 +124,11 @@ account's name, each with two figures in dollars:
 - `24h`, its 24-hour PnL, computed as in the digest. A Derive position's
   price a day ago is its own mark in the account's recorded positions then.
 
+After the last trades, `Algos ($)` lists each registered algo's open
+positions from its paper account, with `Δ` and unrealised PnL, and
+`Net Δ ($)` nets the book and the algos per underlying. Neither is sent when
+no algo holds a position.
+
 An account's group ends with a `closed / other` row that makes its positions
 add up to its 24h figure; then the last three trades by age (`12m`, `9h`, `2d`), fills of one
 order together at their average price. Markets are named short: `ETH-PERP`
