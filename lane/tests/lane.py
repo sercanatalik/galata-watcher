@@ -289,17 +289,33 @@ def a_failing_host_check_never_says_the_watcher_is_broken(tools):
     assert [c for c in tools.calls("galata-notify") if "--liveness" in c["argv"]] == []
 
 
-def every_flow_has_an_engine_of_its_own_with_room_to_spare():
-    # Fewer warm engines than flow modules and one module starts an engine
-    # for every run (lane/cereyan.toml).
+def every_run_that_can_execute_at_once_has_a_warm_engine_and_one_to_spare():
+    # One engine serves every flow module (engine_scope = "project"), so warm
+    # engines follow the runs executing at once: the processors, the runs
+    # that hold none, and one spare for an engine being recycled
+    # (lane/cereyan.toml). An isolated flow would start an engine per run
+    # outside that budget.
+    import importlib
     import pathlib
     import tomllib
 
+    from cereyan.flows import Flow
+
     lane = pathlib.Path(__file__).resolve().parents[1]
-    modules = [p for p in (lane / "flows").glob("*.py") if "@flow(" in p.read_text()]
     server = tomllib.loads((lane / "cereyan.toml").read_text())["server"]
-    assert len(modules) >= 9
-    assert server["warm_engines"] >= len(modules) + 2, f"{len(modules)} flow modules, {server['warm_engines']} warm engines"
+    flows = [
+        v
+        for p in sorted((lane / "flows").glob("*.py"))
+        if not p.name.startswith("_")
+        for v in vars(importlib.import_module(f"flows.{p.stem}")).values()
+        if isinstance(v, Flow)
+    ]
+    assert len(flows) >= 9, sorted(f.name for f in flows)
+    assert server.get("engine_scope") == "project", "engines serve one module each; warm_engines would need one per module"
+    assert [f.name for f in flows if f.options.get("isolated")] == []
+    unheld = [f.name for f in flows if f.holds_processor is False]
+    needed = server["max_engines"] + len(unheld) + 1
+    assert server["warm_engines"] >= needed, f"{server['warm_engines']} warm engines; {server['max_engines']} processors, {unheld} and a spare need {needed}"
     # Every run spawns a binary that works on the container's CPUs, so more
     # processors than CPUs would only share them. cereyan 3.5 applies
     # max_engines as given, even above the CPU count, so the lane holds the

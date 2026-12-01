@@ -1,18 +1,26 @@
 # cereyan's own settings for the lane (the [paths] the flows read are in
 # lane.toml).
 #
-# **Processors and warm engines.** max_engines caps the runs executing at
-# once and cannot exceed the CPU count (4 in the container). warm_engines
-# caps the engine processes kept ready; each flow module needs one of its
-# own. cereyan's default is one per module but at most twice the CPUs, which
-# is 8 against our 9 modules, so one module would start an engine for every
-# run. Keep warm_engines above the number of flow modules (a lane test holds
-# it there). watch-the-stream holds no processor (holds_processor=False):
-# it waits on the account stream for as long as it runs.
+# **Processors.** max_engines caps the runs executing at once: 4, the
+# container's CPUs. Every run spawns a binary that works on those CPUs, and
+# cereyan 3.5 no longer lowers the number to the CPU count, so a lane test
+# holds it there.
+#
+# **One engine serves every module** (engine_scope = "project",
+# adopt-project-scoped-engines). An engine imports a flow module the first
+# time it is given one of its runs and keeps it, so the number of engines
+# follows the runs executing at once, not the number of flow files. That is
+# why warm_engines is processors (4), plus watch-the-stream (it holds no
+# processor and keeps its engine for as long as the stream is open), plus
+# one spare for an engine being recycled as a run arrives: 6. The rules in
+# rules.py run inside the server, not in an engine. A flow marked
+# isolated=True would start an engine per run outside this budget, so the
+# lane test refuses one.
 #
 # cereyan before 3.4 never reaped engines it told to exit and evicted new
 # engines before they ran: with more modules than engines the lane ran
 # nothing and filled the container with zombies (2026-11-30).
 [server]
 max_engines = 4
-warm_engines = 12
+warm_engines = 6
+engine_scope = "project"
