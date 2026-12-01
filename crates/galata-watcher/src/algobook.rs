@@ -4,8 +4,10 @@
 //! The book's checks, digest and summary leave paper accounts out: they are
 //! not the owner's. The summary now states them beneath the book, apart:
 //! each registered algo's open positions from its paper account, with each
-//! one's value (`Δ`) and unrealised PnL, then the net value per underlying
-//! across the book and the algos together.
+//! one's value (`Δ`) and unrealised PnL, and each market's PnL realised over
+//! the last 24 hours (`summary-algo-realised`: its fills' closed PnL less
+//! their fees, a market closed out included), then the net value per
+//! underlying across the book and the algos together.
 //!
 //! An underlying is a market's name less its dex (`xyz:GOLD` is `GOLD`) and
 //! less a perpetual's suffix (`ETH-PERP` is `ETH`), and an option's
@@ -36,6 +38,18 @@ pub struct Holding {
     pub unrealised: Option<Decimal>,
 }
 
+/// What one algo realised in one market over the last 24 hours: its fills'
+/// closed PnL less their fees.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Realised {
+    pub algo: String,
+    pub market: String,
+    pub pnl: Decimal,
+}
+
+/// How far back realised PnL is summed.
+const REALISED_MS: u64 = 24 * 60 * 60 * 1000;
+
 /// Hyperliquid's builder dex, left off a name as the summary's trades do.
 const XYZ: &str = "xyz:";
 
@@ -46,6 +60,8 @@ pub struct AlgoBook {
     /// Each algo holding a position, with its paper account's measurement
     /// (`/v1/risk/paper/{alias}`): measured apart from the book, never in it.
     pub risk: Vec<(String, BookRisk)>,
+    /// Each algo's realised PnL by market over the last 24 hours.
+    pub realised: Vec<Realised>,
 }
 
 /// The algos' positions: `None` where they could not be read.
@@ -69,9 +85,17 @@ pub async fn fetch(client: &Client, now_ms: u64) -> Algos {
             Err(client::ClientError::Refused { status: 404, .. }) => continue,
             Err(_) => return None,
         };
-        let Some(set) = now.kinds.get("positions") else { continue };
         let before = out.holdings.len();
-        out.holdings.extend(set.rows.iter().filter_map(|row| holding(&algo.name, row)));
+        if let Some(set) = now.kinds.get("positions") {
+            out.holdings.extend(set.rows.iter().filter_map(|row| holding(&algo.name, row)));
+        }
+        let from_us = (now_ms.saturating_sub(REALISED_MS) * 1_000) as i64;
+        let fills = match client.history(&account, "fills", from_us, (now_ms * 1_000) as i64 + 1).await {
+            Ok(h) => h.rows,
+            Err(client::ClientError::Refused { status: 404, .. }) => Vec::new(),
+            Err(_) => return None,
+        };
+        out.realised.extend(realised(&algo.name, &fills));
         if out.holdings.len() > before {
             // Its own book's risk; one that cannot be had is said.
             let path = format!("/v1/risk/paper/{}", algo.alias);
@@ -80,6 +104,20 @@ pub async fn fetch(client: &Client, now_ms: u64) -> Algos {
         }
     }
     Some(out)
+}
+
+/// Each market's fills' closed PnL less their fees, in first-fill order.
+pub fn realised(algo: &str, fills: &[client::Row]) -> Vec<Realised> {
+    let mut out: Vec<Realised> = Vec::new();
+    for row in fills {
+        let market = client::market(row);
+        let pnl = client::dec(row, "closed_pnl").unwrap_or_default() - client::dec(row, "fee").unwrap_or_default();
+        match out.iter_mut().find(|r| r.market == market) {
+            Some(r) => r.pnl += pnl,
+            None => out.push(Realised { algo: algo.to_string(), market, pnl }),
+        }
+    }
+    out
 }
 
 fn holding(algo: &str, row: &client::Row) -> Option<Holding> {
@@ -137,31 +175,49 @@ pub fn net(book: &[Position], underlying_marks: &HashMap<String, Decimal>, algos
 
 /// The summary with the algos' positions and the net position beneath it.
 pub fn with_algos(m: Message, algos: &Algos, book: &[Position], underlying_marks: &HashMap<String, Decimal>, width: usize) -> Message {
-    let Some(AlgoBook { holdings: algos, risk }) = algos else {
+    let Some(AlgoBook { holdings: algos, risk, realised }) = algos else {
         return m.line(vec![words("Algos: could not be read.")]);
     };
-    if algos.is_empty() {
+    if algos.is_empty() && realised.is_empty() {
         return m;
     }
     let fit = Fit { width, shrink: 0 };
     let amount = |d: Option<Decimal>| d.map_or("n/a".into(), short);
+    // A market held with nothing realised, or closed out, is blank there.
+    let blank = |d: Option<Decimal>| d.map_or(String::new(), short);
 
-    let mut rows: Vec<Vec<String>> = vec![vec![String::new(), "Δ".into(), "uPnL".into()]];
-    let mut shown: Vec<&str> = Vec::new();
-    for h in algos {
-        if !shown.contains(&h.algo.as_str()) {
-            shown.push(&h.algo);
-            rows.push(vec![h.algo.clone()]);
+    // Each algo in the order it first appears; its held markets, then those
+    // it closed out.
+    let mut names: Vec<&str> = Vec::new();
+    for a in algos.iter().map(|h| h.algo.as_str()).chain(realised.iter().map(|r| r.algo.as_str())) {
+        if !names.contains(&a) {
+            names.push(a);
         }
-        let name = h.market.strip_prefix(XYZ).unwrap_or(&h.market);
-        rows.push(vec![format!(" {name}"), amount(h.value), amount(h.unrealised)]);
     }
-    if algos.len() > 1 {
+    let real = |algo: &str, market: &str| realised.iter().find(|r| r.algo == algo && r.market == market).map(|r| r.pnl);
+    let mut rows: Vec<Vec<String>> = vec![vec![String::new(), "Δ".into(), "uPnL".into(), "Real".into()]];
+    let mut lines = 0;
+    for algo in names {
+        rows.push(vec![algo.to_string()]);
+        let held = algos.iter().filter(|h| h.algo == algo);
+        for h in held.clone() {
+            let name = h.market.strip_prefix(XYZ).unwrap_or(&h.market);
+            rows.push(vec![format!(" {name}"), amount(h.value), amount(h.unrealised), blank(real(algo, &h.market))]);
+            lines += 1;
+        }
+        for r in realised.iter().filter(|r| r.algo == algo && !held.clone().any(|h| h.market == r.market)) {
+            let name = r.market.strip_prefix(XYZ).unwrap_or(&r.market);
+            rows.push(vec![format!(" {name}"), String::new(), String::new(), short(r.pnl)]);
+            lines += 1;
+        }
+    }
+    if lines > 1 {
         let value: Option<Decimal> = algos.iter().map(|h| h.value).sum();
         let unrealised: Option<Decimal> = algos.iter().map(|h| h.unrealised).sum();
-        rows.push(vec![" total".into(), amount(value), amount(unrealised)]);
+        let real: Decimal = realised.iter().map(|r| r.pnl).sum();
+        rows.push(vec![" total".into(), amount(value), amount(unrealised), short(real)]);
     }
-    let mut m = m.heading("Algos ($)").table_fit(rows, &[Align::Left, Align::Right, Align::Right], 1, fit);
+    let mut m = m.heading("Algos ($)").table_fit(rows, &[Align::Left, Align::Right, Align::Right, Align::Right], 1, fit);
     for (name, r) in risk {
         m = m.line(vec![words(risk_line(name, r))]);
     }
@@ -223,6 +279,25 @@ mod tests {
     }
 
     #[test]
+    fn each_markets_closed_pnl_less_fees_is_summed() {
+        let fill = |ticker: &str, dex: Option<&str>, pnl: &str, fee: &str| {
+            serde_json::json!({"ticker": ticker, "dex": dex, "closed_pnl": pnl, "fee": fee}).as_object().unwrap().clone()
+        };
+        let fills = vec![
+            fill("BTC", None, "0", "0.3"),
+            fill("SKHX", Some("xyz"), "14.77", "0.15"),
+            fill("BTC", None, "-5", "0.3"),
+        ];
+        assert_eq!(
+            realised("a1", &fills),
+            vec![
+                Realised { algo: "a1".into(), market: "BTC".into(), pnl: d("-5.6") },
+                Realised { algo: "a1".into(), market: "xyz:SKHX".into(), pnl: d("14.62") },
+            ]
+        );
+    }
+
+    #[test]
     fn a_market_nets_under_its_underlying_across_dexes_venues_and_options() {
         assert_eq!(underlying("xyz:GOLD"), "GOLD");
         assert_eq!(underlying("ETH-PERP"), "ETH");
@@ -250,6 +325,10 @@ mod tests {
         let algos = Some(AlgoBook {
             holdings: vec![algo("a1", "BTC", "-2004.75", "-5.2"), algo("a1", "xyz:SKHX", "1012.49", "8.12")],
             risk: vec![("a1".into(), measured(179.4, Some(4044.4), None))],
+            realised: vec![
+                Realised { algo: "a1".into(), market: "BTC".into(), pnl: d("12.4") },
+                Realised { algo: "a1".into(), market: "xyz:ANT".into(), pnl: d("9.6") },
+            ],
         });
         let text = with_algos(Message::new(), &algos, &book, &HashMap::new(), 32).plain();
         for want in ["Algos ($)", "a1", " BTC", "-2,005", "+8", " total", "-992", "+3", "Net Δ ($)", "+3,995", "+5,008"] {
@@ -257,6 +336,12 @@ mod tests {
         }
         assert!(!text.contains("xyz:"), "{text}");
         assert!(text.contains("a1: VaR 99% $179, gross $4,044"), "{text}");
+        // Realised: BTC +12, the closed-out ANT +10 on a row of its own, +22 in all.
+        let row = |name: &str| text.lines().find(|l| l.trim_start().starts_with(name)).unwrap_or_default().to_string();
+        assert!(row("BTC").ends_with("+12"), "{text}");
+        assert!(row("ANT").ends_with("+10") && !row("ANT").contains("n/a"), "{text}");
+        assert!(row("total").contains("+22"), "{text}");
+        assert!(text.lines().all(|l| l.chars().count() <= 32), "{text}");
         assert!(!text.contains("+0"), "a side holding nothing is blank:\n{text}");
         let lines: Vec<&str> = text.lines().filter(|l| l.contains("BTC") || l.contains("total")).collect();
         assert!(lines.iter().all(|l| l.chars().count() <= 32), "{lines:?}");

@@ -113,11 +113,12 @@ Last trades ($)
  1h ETH    -2 @3,012   -88
  2d BTC  +0.5 @58,410 +845
 Algos ($)
-                    Δ uPnL
+               Δ uPnL Real
 a1
- BTC           -2,000   -1
- HYPE          +1,002   +2
- total           -998   +1
+ BTC      -2,000   -1  +12
+ HYPE     +1,002   +2
+ SOL                   +31
+ total      -998   +1  +43
 a1: VaR 99% $95, gross $3,002
 Net Δ ($)
           Book  Algos    Net
@@ -139,7 +140,9 @@ Diversification          $1,000
 
 **Algos ($)** lists each registered algo's open positions, from its paper
 account, under the algo's name: each one's dollar risk (`Δ`, size times
-mark) and its unrealised PnL, with a total where there is more than one, then a
+mark) and its unrealised PnL, and what it realised over the last 24 hours
+(`Real`: its fills' closed PnL less their fees), a market closed out in that
+time on a row of its own, with a total where there is more than one, then a
 line per algo with its own 1-day VaR at 99% and gross, from galata-risk's
 measurement of its paper account (`/v1/risk/paper/{alias}`), which is apart
 from the book's: `risk unavailable` where it cannot be had. Then
