@@ -7,9 +7,15 @@
 //! otherwise read alike: as the day of the month (`ETH 2400P 19`), or as day
 //! and month (`ETH 2400P 19Mar`) where those days coincide too. Names are
 //! worked out over every market a message shows at once, so one option
-//! reads the same in each of its sections. Anything else is left as written.
+//! reads the same in each of its sections. A Hyperliquid spot pair, which
+//! the venue names by index (`@107`), reads as its base and ` sp` where it is
+//! quoted in USDC (`HYPE sp`), else as base and quote (`PURR/HYPE`), from
+//! galata-markets' spot pairs (`summary-algo-windows-usd-trades`). Anything
+//! else is left as written.
 
 use std::collections::{BTreeSet, HashMap};
+
+use rust_decimal::Decimal;
 
 use crate::client::{AccountRef, Listed};
 
@@ -98,8 +104,40 @@ impl Opt<'_> {
     }
 }
 
+/// One spot pair as galata-markets states it (`GET /v1/spot-pairs/{venue}`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpotPair {
+    pub base: String,
+    pub quote: String,
+    /// Its mark, where the venue stated one.
+    pub mark: Option<Decimal>,
+    /// When the listing it is from was read.
+    pub read_ms: u64,
+}
+
+/// A venue's spot pairs by the venue's name for each (`@107`).
+pub type SpotPairs = HashMap<String, SpotPair>;
+
+impl SpotPair {
+    /// Its name in a message: `HYPE sp`, `PURR/HYPE`.
+    pub fn name(&self) -> String {
+        if self.quote == "USDC" { format!("{} sp", self.base) } else { format!("{}/{}", self.base, self.quote) }
+    }
+}
+
+/// Whether a market is named as a Hyperliquid spot pair is by index.
+pub fn is_spot_index(market: &str) -> bool {
+    market.starts_with('@')
+}
+
 /// Each market's display name, for every market given.
 pub fn names<'a>(markets: impl IntoIterator<Item = &'a str>) -> HashMap<String, String> {
+    names_with(markets, &SpotPairs::new())
+}
+
+/// [`names`], naming each spot pair `spot` names; one it does not keeps the
+/// venue's name.
+pub fn names_with<'a>(markets: impl IntoIterator<Item = &'a str>, spot: &SpotPairs) -> HashMap<String, String> {
     let markets: BTreeSet<&str> = markets.into_iter().collect();
     let opts: Vec<(&str, Opt)> = markets.iter().filter_map(|m| Some((*m, Opt::parse(m)?))).collect();
     // The expiries shown of each underlying, strike and type.
@@ -107,7 +145,8 @@ pub fn names<'a>(markets: impl IntoIterator<Item = &'a str>) -> HashMap<String, 
     for (_, o) in &opts {
         expiries.entry(o.base()).or_default().insert(o.expiry);
     }
-    let mut out: HashMap<String, String> = markets.iter().map(|m| (m.to_string(), short(m))).collect();
+    let mut out: HashMap<String, String> =
+        markets.iter().map(|m| (m.to_string(), spot.get(*m).map_or_else(|| short(m), SpotPair::name))).collect();
     for (m, o) in &opts {
         let same = &expiries[&o.base()];
         let name = if same.len() < 2 {
@@ -129,6 +168,22 @@ fn short(market: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn pair(base: &str, quote: &str) -> SpotPair {
+        SpotPair { base: base.into(), quote: quote.into(), mark: None, read_ms: 0 }
+    }
+
+    #[test]
+    fn a_spot_pair_is_named_by_its_base_and_a_pair_not_known_keeps_the_venues_name() {
+        let spot: SpotPairs = [("@107".to_string(), pair("HYPE", "USDC")), ("@9".to_string(), pair("PURR", "HYPE"))].into_iter().collect();
+        let n = names_with(["@107", "@9", "@5", "BTC"], &spot);
+        assert_eq!(n["@107"], "HYPE sp");
+        assert_eq!(n["@9"], "PURR/HYPE");
+        assert_eq!(n["@5"], "@5", "not in galata-markets' pairs");
+        assert_eq!(n["BTC"], "BTC");
+        assert_eq!(names(["@107"])["@107"], "@107", "spot pairs that cannot be read");
+        assert!(is_spot_index("@107") && !is_spot_index("xyz:GOLD"));
+    }
 
     fn listed(venue: &str, alias: &str, name: Option<&str>) -> Listed {
         Listed { venue: venue.into(), alias: alias.into(), name: name.map(str::to_string), kinds: Default::default() }

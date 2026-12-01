@@ -15,10 +15,8 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use galata_watcher::check;
-use galata_watcher::daypnl::{DAY_MS, day_pnl};
 use galata_watcher::files::Paths;
-use galata_watcher::pnl::{self, LAST_TRADES};
-use galata_watcher::{source, stream};
+use galata_watcher::pnl;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -36,22 +34,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = check::load_config(&paths)?;
     let client = check::Markets::new(&paths, token).client()?;
 
-    let (accounts, display) = stream::watched_named(&config, &client).await?;
-    let mut windows = Vec::new();
-    let mut fills = Vec::new();
-    for a in &accounts {
-        windows.push((a.clone(), pnl::windows(&client, a, now).await?));
-        fills.extend(source::fills(&client, a, now - 30 * DAY_MS, now + 1).await?);
-    }
-    let positions = source::with_marks(&client, source::positions(&client, &accounts).await?, now).await?;
-    let day = day_pnl(&client, &positions, now).await?;
-    let trades = pnl::trade_marks(&client, pnl::last_trades(&fills, LAST_TRADES), &fills, &positions, now).await?;
-    let trades: Vec<_> = trades.into_iter().map(|t| (pnl::age(t.time_ms, now), t)).collect();
     let time = pnl::trade_time(now, now, &config.digest.zone);
-    let underlying = pnl::underlying_marks(&client, &positions, now).await?;
-    let m = pnl::message_named(&format!("{time} (test)"), &windows, &positions, &day, &trades, &underlying, &display);
-    // The book's risk ends the summary as it is sent.
-    let m = galata_watcher::risk::with_risk(m, &galata_watcher::risk::fetch(&client, now).await);
+    // Exactly what the summary sends: the algos, spot pairs and the book's
+    // risk included.
+    let m = pnl::body(&client, &config, &format!("{time} (test)"), now).await?;
     println!("{}", if plain { m.plain() } else { m.html() });
     Ok(())
 }

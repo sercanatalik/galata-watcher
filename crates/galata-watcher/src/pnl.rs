@@ -135,6 +135,36 @@ impl Windows {
             value_change: true,
         }
     }
+
+    /// A paper account's, from the PnL it states since its last reset
+    /// (`summary-algo-windows-usd-trades`, design D1): its PnL now less the
+    /// PnL at the window's start, the newest point at or before it. A window
+    /// that began before the first point counts from zero, as the account did
+    /// not trade before its reset. All is its PnL now: `live_value`, the
+    /// account's value as its positions are marked now, less its starting
+    /// balance as the newest point states it (value less PnL), so that it
+    /// agrees with the positions beside it; the newest point's PnL where
+    /// either is missing, since points lag the marks by minutes. Never a value
+    /// change: a paper account takes no deposits.
+    pub fn since_reset(points: &[PnlPoint], live_value: Option<Decimal>, now_ms: u64) -> Self {
+        let mut stated: Vec<(u64, Decimal)> = points.iter().filter_map(|p| Some((p.time_ms, p.pnl?))).collect();
+        stated.sort_by_key(|(t, _)| *t);
+        let start = points.iter().filter_map(|p| Some((p.time_ms, p.account_value? - p.pnl?))).max_by_key(|(t, _)| *t).map(|(_, s)| s);
+        let newest = match (live_value, start) {
+            (Some(value), Some(start)) => Some(value - start),
+            _ => stated.last().map(|(_, p)| *p),
+        };
+        let over = |start: u64| {
+            let then = stated.iter().rev().find(|(t, _)| *t <= start).map_or(Decimal::ZERO, |(_, p)| *p);
+            newest.map(|now| now - then)
+        };
+        Windows {
+            day: over(now_ms.saturating_sub(DAY_MS)),
+            month: over(now_ms.saturating_sub(30 * DAY_MS)),
+            all_time: newest,
+            value_change: false,
+        }
+    }
 }
 
 impl Windows {
@@ -166,6 +196,14 @@ pub struct Trade {
 }
 
 impl Trade {
+    /// Its dollar notional, signed: bought positive, sold negative.
+    pub fn notional(&self) -> Decimal {
+        match self.side {
+            Side::Buy => self.size * self.price,
+            Side::Sell => -(self.size * self.price),
+        }
+    }
+
     /// What the trade has made since, at the mark: bought below it or sold
     /// above it is a gain. `None` without a mark.
     pub fn pnl(&self) -> Option<Decimal> {
@@ -305,6 +343,18 @@ pub fn message_with(
     message_named(time, windows, positions, pnl, trades, underlying_marks, &names::Display::default())
 }
 
+/// What the summary states beyond the book's accounts
+/// (`summary-algo-windows-usd-trades`): each algo's windows, and the spot
+/// pairs that name and price spot markets.
+#[derive(Debug, Clone, Default)]
+pub struct Extras {
+    /// Each algo's name, its windows and whether it holds a position, in the
+    /// registry's order.
+    pub algos: Vec<(String, Windows, bool)>,
+    /// Hyperliquid's spot pairs, by the venue's name for each.
+    pub spot: names::SpotPairs,
+}
+
 /// [`message_with`], naming each account as `display` says: by its venue
 /// label where it has one (`show-venue-account-labels`).
 pub fn message_named(
@@ -316,25 +366,48 @@ pub fn message_named(
     underlying_marks: &HashMap<String, Decimal>,
     display: &names::Display,
 ) -> Message {
+    message_full(time, windows, positions, pnl, trades, underlying_marks, display, &Extras::default())
+}
+
+/// [`message_named`], with each algo's row in the grid after the accounts,
+/// under the idle rule, and a line saying the algos' windows count from
+/// their last reset; and with spot pairs named as `extras` names them.
+#[allow(clippy::too_many_arguments)]
+pub fn message_full(
+    time: &str,
+    windows: &[(AccountRef, Windows)],
+    positions: &[Position],
+    pnl: &HashMap<String, Decimal>,
+    trades: &[(String, Trade)],
+    underlying_marks: &HashMap<String, Decimal>,
+    display: &names::Display,
+    extras: &Extras,
+) -> Message {
     let name_fit = Fit { width: WIDTH, shrink: 0 };
     let mut m = Message::new().icon("📊").line(vec![bold(format!("PnL summary, {time}"))]);
 
     let holds = |a: &AccountRef| positions.iter().any(|p| &p.account == a);
     let shown: Vec<&(AccountRef, Windows)> = windows.iter().filter(|(a, w)| !w.is_idle(holds(a))).collect();
-    if shown.is_empty() {
+    let algos: Vec<&(String, Windows, bool)> = extras.algos.iter().filter(|(_, w, held)| !w.is_idle(*held)).collect();
+    if shown.is_empty() && algos.is_empty() {
         m = m.line(vec![words("No account has positions or a change over 24 hours.")]);
     } else {
         let short = |d: Option<Decimal>| d.map_or("n/a".into(), daypnl::usd_short);
+        let row = |name: &str, w: &Windows| vec![name.to_string(), short(w.day), short(w.month), short(w.all_time)];
         let mut rows = vec![vec![String::new(), "24h".into(), "30D".into(), "All".into()]];
-        rows.extend(shown.iter().map(|(a, w)| vec![display.of(a).to_string(), short(w.day), short(w.month), short(w.all_time)]));
+        rows.extend(shown.iter().map(|(a, w)| row(display.of(a), w)));
+        rows.extend(algos.iter().map(|(name, w, _)| row(name, w)));
         m = m.table_fit(rows, &[Align::Left, Align::Right, Align::Right, Align::Right], 1, name_fit);
         let changes: Vec<&str> = shown.iter().filter(|(_, w)| w.value_change).map(|(a, _)| display.of(a)).collect();
         if !changes.is_empty() {
             m = m.line(vec![words(format!("Value change: {}", changes.join(", ")))]);
         }
+        if !algos.is_empty() {
+            m = m.line(vec![words("Algos: since last reset.")]);
+        }
     }
 
-    let names = names::names(positions.iter().map(|p| p.market.as_str()).chain(trades.iter().map(|(_, t)| t.market.as_str())));
+    let names = names::names_with(positions.iter().map(|p| p.market.as_str()).chain(trades.iter().map(|(_, t)| t.market.as_str())), &extras.spot);
     if positions.is_empty() {
         m = m.line(vec![words("No open positions.")]);
     } else {
@@ -377,15 +450,11 @@ pub fn message_named(
         let rows = trades
             .iter()
             .map(|(age, t)| {
-                let sign = match t.side {
-                    Side::Buy => "+",
-                    Side::Sell => "-",
-                };
                 let name = &names[&t.market];
                 vec![
                     age.clone(),
                     name.strip_prefix(XYZ).unwrap_or(name).to_string(),
-                    format!("{sign}{}", amount(figures(t.size, 4))),
+                    daypnl::short(t.notional()),
                     format!("@{}", amount(figures(t.price, 5))),
                     t.pnl().map_or("n/a".into(), daypnl::short),
                 ]
@@ -446,7 +515,10 @@ pub async fn trade_marks(client: &Client, mut trades: Vec<Trade>, fills: &[Fill]
     for t in trades.iter_mut() {
         t.mark = positions.iter().find(|p| p.market == t.market).and_then(|p| p.mark);
     }
-    let on_hyperliquid = |market: &str| fills.iter().any(|f| f.market == market && f.account.venue == source::MARKETS_VENUE);
+    // A spot pair is priced from galata-markets' spot pairs ([`spot_marks`]),
+    // never from its prices.
+    let on_hyperliquid =
+        |market: &str| !names::is_spot_index(market) && fills.iter().any(|f| f.market == market && f.account.venue == source::MARKETS_VENUE);
     let markets: Vec<String> = trades
         .iter()
         .filter(|t| t.mark.is_none() && on_hyperliquid(&t.market))
@@ -464,6 +536,33 @@ pub async fn trade_marks(client: &Client, mut trades: Vec<Trade>, fills: &[Fill]
     Ok(trades)
 }
 
+/// How old a spot pair's mark may be and still price a trade: twice the spot
+/// listing's five-minute refresh (`summary-algo-windows-usd-trades`, D4).
+pub const SPOT_MARK_MS: u64 = 10 * 60 * 1000;
+
+/// Each spot trade still without a mark takes its pair's, where `spot` states
+/// one read no more than [`SPOT_MARK_MS`] before `now_ms`.
+pub fn spot_marks(mut trades: Vec<Trade>, spot: &names::SpotPairs, now_ms: u64) -> Vec<Trade> {
+    for t in trades.iter_mut().filter(|t| t.mark.is_none()) {
+        if let Some(pair) = spot.get(&t.market).filter(|p| now_ms.saturating_sub(p.read_ms) <= SPOT_MARK_MS) {
+            t.mark = pair.mark;
+        }
+    }
+    trades
+}
+
+/// The venue whose spot pairs are named and priced.
+const SPOT_VENUE: &str = "hyperliquid";
+
+/// Hyperliquid's spot pairs, asked once and only where a trade or position is
+/// in one: none where they cannot be had, never a failed summary.
+async fn spot_pairs<'a>(client: &Client, mut markets: impl Iterator<Item = &'a str>) -> names::SpotPairs {
+    if !markets.any(names::is_spot_index) {
+        return names::SpotPairs::new();
+    }
+    client.spot_pairs(SPOT_VENUE).await.unwrap_or_default()
+}
+
 /// The summary, if one is due. Saves nothing; see [`commit`].
 pub async fn run(galata: &check::Markets, paths: &Paths, now_ms: u64) -> Result<Option<Outcome>, CheckError> {
     let config = check::load_config(paths)?;
@@ -472,28 +571,7 @@ pub async fn run(galata: &check::Markets, paths: &Paths, now_ms: u64) -> Result<
         return Ok(None);
     };
     let client = &galata.client()?;
-    let (accounts, display) = stream::watched_named(&config, client).await?;
-    let mut all_windows = Vec::new();
-    let mut fills = Vec::new();
-    for a in &accounts {
-        all_windows.push((a.clone(), windows(client, a, now_ms).await?));
-        fills.extend(source::fills(client, a, now_ms.saturating_sub(TRADES_MS), now_ms + 1).await?);
-    }
-    // Hyperliquid rows carry no mark: take it from market prices.
-    let positions = source::with_marks(client, source::positions(client, &accounts).await?, now_ms).await?;
-    let pnl = day_pnl(client, &positions, now_ms).await?;
-    let underlying_marks = underlying_marks(client, &positions, now_ms).await?;
-    let trades = trade_marks(client, last_trades(&fills, LAST_TRADES), &fills, &positions, now_ms).await?;
-    let trades: Vec<(String, Trade)> = trades.into_iter().map(|t| (age(t.time_ms, now_ms), t)).collect();
-    // The book's risk across every venue (add-risk-controls): asked once,
-    // and an answer that cannot be had is said, never a failed summary.
-    let book_risk = crate::risk::fetch(client, now_ms).await;
-    // The algos' positions and the net across book and algos
-    // (summary-algos-net): unreadable is said, never a failed summary.
-    let algos = crate::algobook::fetch(client, now_ms).await;
-    let body = message_named(&slot.time, &all_windows, &positions, &pnl, &trades, &underlying_marks, &display);
-    let body = crate::algobook::with_algos(body, &algos, &positions, &underlying_marks, WIDTH);
-    let body = crate::risk::with_risk(body, &book_risk);
+    let body = body(client, &config, &slot.time, now_ms).await?;
     Ok(Some(Outcome {
         alert: Alert {
             id: format!("pnl-{}", slot.id),
@@ -515,6 +593,42 @@ pub async fn run(galata: &check::Markets, paths: &Paths, now_ms: u64) -> Result<
             last_ms: Some(now_ms),
         },
     }))
+}
+
+/// The summary as it is sent at `now_ms`, headed `time`: what [`run`] sends
+/// and the preview prints, so the two never differ.
+pub async fn body(client: &Client, config: &Config, time: &str, now_ms: u64) -> Result<Message, CheckError> {
+    let (accounts, display) = stream::watched_named(config, client).await?;
+    let mut all_windows = Vec::new();
+    let mut fills = Vec::new();
+    for a in &accounts {
+        all_windows.push((a.clone(), windows(client, a, now_ms).await?));
+        fills.extend(source::fills(client, a, now_ms.saturating_sub(TRADES_MS), now_ms + 1).await?);
+    }
+    // Hyperliquid rows carry no mark: take it from market prices.
+    let positions = source::with_marks(client, source::positions(client, &accounts).await?, now_ms).await?;
+    let pnl = day_pnl(client, &positions, now_ms).await?;
+    let underlying_marks = underlying_marks(client, &positions, now_ms).await?;
+    let trades = trade_marks(client, last_trades(&fills, LAST_TRADES), &fills, &positions, now_ms).await?;
+    let spot = spot_pairs(client, trades.iter().map(|t| t.market.as_str()).chain(positions.iter().map(|p| p.market.as_str()))).await;
+    let trades = spot_marks(trades, &spot, now_ms);
+    let trades: Vec<(String, Trade)> = trades.into_iter().map(|t| (age(t.time_ms, now_ms), t)).collect();
+    // The book's risk across every venue (add-risk-controls): asked once,
+    // and an answer that cannot be had is said, never a failed summary.
+    let book_risk = crate::risk::fetch(client, now_ms).await;
+    // The algos' positions and the net across book and algos
+    // (summary-algos-net): unreadable is said, never a failed summary.
+    let algos = crate::algobook::fetch(client, now_ms).await;
+    let extras = Extras {
+        algos: algos
+            .iter()
+            .flat_map(|book| book.windows.iter().map(|(name, w)| (name.clone(), w.clone(), book.holds(name))))
+            .collect(),
+        spot,
+    };
+    let body = message_full(time, &all_windows, &positions, &pnl, &trades, &underlying_marks, &display, &extras);
+    let body = crate::algobook::with_algos(body, &algos, &positions, &underlying_marks, WIDTH);
+    Ok(crate::risk::with_risk(body, &book_risk))
 }
 
 /// Record the summary as sent: the alert first, then `pnl.json`.
@@ -770,10 +884,10 @@ mod tests {
         assert_eq!(
             m.plain(),
             "PnL summary, 14:30\n24h 30D All\nmain +$1,235 -$4,102 +$18.9k\nNo open positions.\n\
-             Last trades ($):\n9m BTC -0.05 @59,300 -40\n1d ETH +1.2 @3,012.5 n/a"
+             Last trades ($):\n9m BTC -2,965 @59,300 -40\n1d ETH +3,615 @3,012.5 n/a"
         );
         assert!(
-            m.html().ends_with("<b>Last trades ($)</b>\n<blockquote><code>9m BTC -0.05 @59,300  -40</code>\n<code>1d ETH  +1.2 @3,012.5 n/a</code></blockquote>"),
+            m.html().ends_with("<b>Last trades ($)</b>\n<blockquote><code>9m BTC -2,965 @59,300  -40</code>\n<code>1d ETH +3,615 @3,012.5 n/a</code></blockquote>"),
             "{}",
             m.html()
         );
@@ -794,7 +908,80 @@ mod tests {
             ("5h".to_string(), Trade { market: "xyz:CL".into(), side: Side::Buy, size: d("40.125"), price: d("64.051"), time_ms: 0, mark: Some(d("63.951")) }),
         ];
         let t = text("14:30", &one(windows("1", "2", "3")), &[], &HashMap::new(), &trades);
-        assert!(t.ends_with("Last trades ($):\n5h BRENTOIL +12.5 @71.234 +5\n5h CL +40.13 @64.051 -4"), "{t}");
+        assert!(t.ends_with("Last trades ($):\n5h BRENTOIL +890 @71.234 +5\n5h CL +2,570 @64.051 -4"), "{t}");
+    }
+
+    fn stated(time_ms: u64, pnl: &str) -> PnlPoint {
+        PnlPoint { window: "paper".into(), time_ms, pnl: Some(d(pnl)), account_value: None }
+    }
+
+    #[test]
+    fn an_algo_reset_within_the_day_counts_every_window_from_zero() {
+        let now = ms("2026-11-20T14:30:00Z");
+        let reset = now - 10 * 3_600_000;
+        let w = Windows::since_reset(&[stated(reset, "0"), stated(reset + 3_600_000, "90"), stated(now - 60_000, "250")], None, now);
+        assert_eq!(w, Windows { day: Some(d("250")), month: Some(d("250")), all_time: Some(d("250")), value_change: false });
+    }
+
+    #[test]
+    fn an_algo_with_a_longer_history_counts_each_window_from_its_start() {
+        let now = ms("2026-11-20T14:30:00Z");
+        let points = [stated(now - 30 * DAY_MS - 1_800_000, "-100"), stated(now - DAY_MS - 60_000, "400"), stated(now - 60_000, "550")];
+        let w = Windows::since_reset(&points, None, now);
+        assert_eq!((w.day, w.month, w.all_time), (Some(d("150")), Some(d("650")), Some(d("550"))));
+        assert_eq!(Windows::since_reset(&[], None, now), Windows::default(), "no history is n/a throughout");
+        assert_eq!(Windows::since_reset(&[], Some(d("100555")), now), Windows::default(), "no starting balance to measure from");
+    }
+
+    #[test]
+    fn an_algos_pnl_now_is_its_live_value_less_its_starting_balance() {
+        let now = ms("2026-11-20T14:30:00Z");
+        // The newest point, two minutes old: value 100,550 at PnL 550, so a
+        // starting balance of 100,000. Marked now, the account is 100,553.
+        let mut newest = stated(now - 120_000, "550");
+        newest.account_value = Some(d("100550"));
+        let points = [stated(now - DAY_MS - 60_000, "400"), newest];
+        let w = Windows::since_reset(&points, Some(d("100553")), now);
+        assert_eq!((w.day, w.all_time), (Some(d("153")), Some(d("553"))));
+    }
+
+    fn algo_extras(rows: &[(&str, Windows, bool)]) -> Extras {
+        Extras { algos: rows.iter().map(|(n, w, h)| (n.to_string(), w.clone(), *h)).collect(), ..Extras::default() }
+    }
+
+    fn full(w: &[(AccountRef, Windows)], extras: &Extras) -> String {
+        message_full("14:30", w, &[], &HashMap::new(), &[], &HashMap::new(), &names::Display::default(), extras).plain()
+    }
+
+    #[test]
+    fn each_algo_has_a_row_after_the_accounts_and_its_windows_are_said_to_count_from_its_reset() {
+        let extras = algo_extras(&[("a1", windows("250", "250", "250"), true), ("idle", windows("0", "40", "40"), false)]);
+        let t = full(&one(windows("1235", "-4102", "18870")), &extras);
+        assert!(
+            t.starts_with("PnL summary, 14:30\n24h 30D All\nmain +$1,235 -$4,102 +$18.9k\na1 +$250 +$250 +$250\nAlgos: since last reset.\n"),
+            "{t}"
+        );
+        assert!(!t.contains("idle"), "an idle algo is left out: {t}");
+        let html = message_full("14:30", &one(windows("1235", "-4102", "18870")), &[], &HashMap::new(), &[], &HashMap::new(), &names::Display::default(), &extras).html();
+        assert!(html.lines().filter(|l| l.contains("<code>")).all(|l| l.replace("<blockquote>", "").replace("<code>", "").replace("</code>", "").replace("</blockquote>", "").chars().count() <= 32), "{html}");
+    }
+
+    #[test]
+    fn an_algo_alone_makes_the_grid_and_an_unread_history_is_n_a() {
+        let extras = algo_extras(&[("a1", Windows::default(), true)]);
+        let t = full(&[], &extras);
+        assert!(t.starts_with("PnL summary, 14:30\n24h 30D All\na1 n/a n/a n/a\nAlgos: since last reset.\n"), "{t}");
+        assert!(!t.contains("No account has positions"), "{t}");
+    }
+
+    #[test]
+    fn a_trade_states_its_dollar_notional() {
+        let t = |side, size: &str, price: &str, mark: &str| {
+            let trade = Trade { market: "xyz:CL".into(), side, size: d(size), price: d(price), time_ms: 0, mark: Some(d(mark)) };
+            text("14:30", &one(windows("1", "2", "3")), &[], &HashMap::new(), &[("1h".into(), trade)])
+        };
+        assert!(t(Side::Buy, "60", "83.05", "84.05").ends_with("\n1h CL +4,983 @83.05 +60"), "{}", t(Side::Buy, "60", "83.05", "84.05"));
+        assert!(t(Side::Sell, "250", "64", "64").ends_with("\n1h CL -16.0k @64 +0"), "{}", t(Side::Sell, "250", "64", "64"));
     }
 
     #[test]
@@ -816,7 +1003,7 @@ mod tests {
         let w = Windows { value_change: true, ..windows("1", "2", "3") };
         let t = text("14:30", &[(held.account.clone(), w)], &[held], &HashMap::new(), &[("2h".into(), traded), ("3h".into(), solo)]);
         assert!(t.contains("\n ETH 2400P 19 n/a n/a\n"), "no delta, no underlying price: {t}");
-        assert!(t.contains("\n2h ETH 2400P 26 -3 @88 n/a\n3h ETH 2800C -5 @40 n/a"), "{t}");
+        assert!(t.contains("\n2h ETH 2400P 26 -264 @88 n/a\n3h ETH 2800C -200 @40 n/a"), "{t}");
     }
 
     #[test]

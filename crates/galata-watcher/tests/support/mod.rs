@@ -9,7 +9,12 @@
 //! | `GET /v1/accounts/{venue}/{alias}/{kind}` | [`Held::history`]'s rows inside `[from, to)` |
 //! | `GET /v1/prices` | [`Held::prices`], each ticker asked; the others `absent` |
 //! | `GET /v1/candles?format=json` | [`Held::candles`]' bars inside `[from, to)` |
+//! | `GET /v1/algos` | [`Held::algos`], 404 when `None` |
+//! | `GET /v1/spot-pairs/{venue}` | [`Held::spot_pairs`]' answer for the venue, else 404 |
 //!
+//! A history answer begins at the range asked or, for an account with a
+//! [`Held::reset`], at its reset where that is later, as a paper account's
+//! does. A request whose path starts with one of [`Held::refused`] is 500.
 //! While [`Held::down`], every route is 503. Every request is logged, path
 //! and query, in [`Held::asked`].
 
@@ -47,6 +52,14 @@ pub struct Held {
     /// `/v1/risk`'s answer; `None` answers 404, as galata-markets does
     /// before galata-risk has measured.
     pub risk: Option<Value>,
+    /// The algo registry's rows, as `/v1/algos` gives them.
+    pub algos: Option<Vec<Value>>,
+    /// `venue/alias` → its last reset, micros.
+    pub reset: BTreeMap<String, i64>,
+    /// venue → `/v1/spot-pairs/{venue}`'s answer.
+    pub spot_pairs: BTreeMap<String, Value>,
+    /// Path prefixes answered 500.
+    pub refused: Vec<String>,
     pub down: bool,
     pub asked: Vec<String>,
 }
@@ -115,7 +128,32 @@ pub async fn serve(held: Shared) -> String {
     let (a, n, h, p, c) = (held.clone(), held.clone(), held.clone(), held.clone(), held.clone());
     let w = held.clone();
     let r = held.clone();
+    let (al, sp) = (held.clone(), held.clone());
     let app = Router::new()
+        .route(
+            "/v1/algos",
+            get(move || {
+                let held = al.clone();
+                async move {
+                    match held.lock().unwrap().algos.clone() {
+                        Some(algos) => axum::Json(json!({"algos": algos})).into_response(),
+                        None => StatusCode::NOT_FOUND.into_response(),
+                    }
+                }
+            }),
+        )
+        .route(
+            "/v1/spot-pairs/{venue}",
+            get(move |Path(venue): Path<String>| {
+                let held = sp.clone();
+                async move {
+                    match held.lock().unwrap().spot_pairs.get(&venue).cloned() {
+                        Some(answer) => axum::Json(answer).into_response(),
+                        None => (StatusCode::NOT_FOUND, format!("no spot listing for {venue}\n")).into_response(),
+                    }
+                }
+            }),
+        )
         .route(
             "/v1/risk",
             get(move || {
@@ -178,7 +216,9 @@ pub async fn serve(held: Shared) -> String {
                         .get(&format!("{venue}/{alias}/{kind}"))
                         .map(|rows| rows.iter().filter(|r| inside(r, "at_micros", &query)).cloned().collect())
                         .unwrap_or_default();
-                    axum::Json(json!({"venue": venue, "alias": alias, "kind": kind, "bound_micros": null, "position": 1, "rows": rows}))
+                    let asked: i64 = q(&query, "from").and_then(|v| v.parse().ok()).unwrap_or(0);
+                    let from = h.reset.get(&format!("{venue}/{alias}")).map_or(asked, |r| asked.max(*r));
+                    axum::Json(json!({"venue": venue, "alias": alias, "kind": kind, "from": from, "bound_micros": null, "position": 1, "rows": rows}))
                 }
             }),
         )
@@ -239,11 +279,15 @@ pub async fn serve(held: Shared) -> String {
             let held = log.clone();
             async move {
                 let asked = format!("{}?{}", request.uri().path(), request.uri().query().unwrap_or(""));
-                let down = {
+                let (down, refused) = {
                     let mut h = held.lock().unwrap();
+                    let refused = h.refused.iter().any(|p| asked.starts_with(p.as_str()));
                     h.asked.push(asked);
-                    h.down
+                    (h.down, refused)
                 };
+                if refused {
+                    return (StatusCode::INTERNAL_SERVER_ERROR, "refused by the test\n").into_response();
+                }
                 if request.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()) != Some(&format!("Bearer {TOKEN}")) {
                     return StatusCode::UNAUTHORIZED.into_response();
                 }

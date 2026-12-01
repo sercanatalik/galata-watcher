@@ -101,6 +101,22 @@ impl AlgoListed {
     }
 }
 
+/// `GET /v1/spot-pairs/{venue}`.
+#[derive(Debug, Deserialize)]
+struct SpotAnswer {
+    read_at_micros: i64,
+    pairs: Vec<SpotPairRow>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SpotPairRow {
+    name: String,
+    base: String,
+    quote: String,
+    #[serde(default)]
+    mark: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 struct Algos {
     algos: Vec<AlgoListed>,
@@ -137,6 +153,10 @@ pub struct Now {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct History {
     pub bound_micros: Option<i64>,
+    /// Where the answer begins, micros: the range asked, or a paper account's
+    /// last reset where that is later (`summary-algo-windows-usd-trades`).
+    #[serde(default)]
+    pub from: Option<i64>,
     pub position: u64,
     pub rows: Vec<Row>,
 }
@@ -230,6 +250,23 @@ impl Client {
     pub async fn algos(&self) -> Result<Vec<AlgoListed>, ClientError> {
         let listed: Algos = self.json(self.get("/v1/algos")).await?;
         Ok(listed.algos)
+    }
+
+    /// A venue's spot pairs, by the venue's name for each
+    /// (`GET /v1/spot-pairs/{venue}`, `summary-algo-windows-usd-trades`).
+    /// A galata-markets that predates the route, or holds no spot listing,
+    /// answers 404: the caller takes any error as no pairs.
+    pub async fn spot_pairs(&self, venue: &str) -> Result<crate::names::SpotPairs, ClientError> {
+        let answer: SpotAnswer = self.json(self.get(&format!("/v1/spot-pairs/{venue}"))).await?;
+        let read_ms = (answer.read_at_micros.max(0) / 1_000) as u64;
+        Ok(answer
+            .pairs
+            .into_iter()
+            .map(|p| {
+                let mark = p.mark.and_then(|m| m.parse().ok());
+                (p.name, crate::names::SpotPair { base: p.base, quote: p.quote, mark, read_ms })
+            })
+            .collect())
     }
 
     /// Each state kind's newest set for one account.

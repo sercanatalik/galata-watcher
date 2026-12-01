@@ -291,3 +291,156 @@ async fn switched_off_nothing_is_asked_and_nothing_saved() {
     assert!(files::read_json::<Sent>(&paths.pnl()).unwrap().is_none());
     assert!(held.lock().unwrap().asked.is_empty());
 }
+
+/// A made-up algo `a1`, reset ten hours before `NOW`: HYPE held, BTC traded
+/// and closed out since the reset, and a fill before the reset that must not
+/// count (`summary-algo-windows-usd-trades`).
+fn with_algo(held: &Shared) -> i64 {
+    let reset = ((NOW - 10 * 60 * 60_000) * 1_000) as i64;
+    let mut h = held.lock().unwrap();
+    h.algos = Some(vec![json!({"name": "a1", "alias": "a1", "enabled": true})]);
+    h.reset.insert("paper/a1".into(), reset);
+    let at = |ms: u64| support::row("paper", "a1", ms, json!({}));
+    let point = |ms: u64, pnl: &str| {
+        let mut r = at(ms);
+        r["window"] = json!("paper");
+        r["pnl"] = json!(pnl);
+        r["account_value"] = json!((pnl.parse::<Decimal>().unwrap() + Decimal::from(100_000)).to_string());
+        r
+    };
+    let reset_ms = reset as u64 / 1_000;
+    h.add_history("paper", "a1", "pnl_history", vec![point(reset_ms, "0"), point(NOW - 60_000, "20.45")]);
+    let fill = |ms: u64, ticker: &str, pnl: &str, fee: &str| {
+        let mut r = at(ms);
+        r["ticker"] = json!(ticker);
+        r["closed_pnl"] = json!(pnl);
+        r["fee"] = json!(fee);
+        r
+    };
+    h.add_history(
+        "paper",
+        "a1",
+        "fills",
+        vec![
+            fill(reset_ms - 3_600_000, "BTC", "1000", "0"),
+            fill(reset_ms + 60_000, "HYPE", "0", "0.5"),
+            fill(reset_ms + 120_000, "HYPE", "30", "0.5"),
+            fill(reset_ms + 180_000, "BTC", "0", "0.4"),
+            fill(NOW - DAY / 4, "BTC", "-12", "0.4"),
+        ],
+    );
+    let mut hype = at(NOW);
+    for (k, v) in [("ticker", "HYPE"), ("size", "10"), ("mark", "70"), ("unrealised_pnl", "4"), ("funding_all_time", "-0.25")] {
+        hype[k] = json!(v);
+    }
+    h.set_now("paper", "a1", "positions", vec![hype]);
+    // Marked now, the account is worth what its newest point says.
+    let mut margin = at(NOW);
+    margin["account_value"] = json!("100020.45");
+    h.set_now("paper", "a1", "margin", vec![margin]);
+    reset
+}
+
+#[tokio::test]
+async fn an_algo_has_its_windows_in_the_grid_and_its_all_reconciled_in_its_table() {
+    let (held, _d, paths, m) = setup(json!({"accounts": [{"venue": "hyperliquid", "alias": "main"}]})).await;
+    let reset = with_algo(&held);
+
+    let a = pnl::run(&m, &paths, NOW).await.unwrap().expect("due").alert;
+    let lines: Vec<&str> = a.text.lines().collect();
+    assert_eq!(&lines[..5], ["PnL summary, 14:00", "24h 30D All", "main -$8,027 +$72.5k +$4.4M", "a1 +$20 +$20 +$20", "Algos: since last reset."], "{}", a.text);
+    let at = lines.iter().position(|l| *l == "Algos ($):").expect("an algos table");
+    assert_eq!(&lines[at + 1..at + 6], ["Δ All", "a1", " HYPE +700 +33", " BTC -13", " total +700 +20"], "{}", a.text);
+    assert!(!a.text.contains("closed / other"), "{}", a.text);
+    assert_rows_fit(a.html.as_deref().unwrap());
+    let asked = held.lock().unwrap().asked.clone();
+    assert!(asked.iter().any(|q| q.starts_with(&format!("/v1/accounts/paper/a1/fills?from={reset}"))), "fills from the reset: {asked:?}");
+}
+
+#[tokio::test]
+async fn an_algos_pnl_now_is_its_live_value_so_a_lagging_point_leaves_no_residual() {
+    let (held, _d, paths, m) = setup(json!({"accounts": [{"venue": "hyperliquid", "alias": "main"}]})).await;
+    with_algo(&held);
+    // The newest point lags: it states 17.45 while the positions say 20.45.
+    {
+        let mut h = held.lock().unwrap();
+        let points = h.history.get_mut("paper/a1/pnl_history").unwrap();
+        let last = points.last_mut().unwrap();
+        last["pnl"] = json!("17.45");
+        last["account_value"] = json!("100017.45");
+    }
+    let a = pnl::run(&m, &paths, NOW).await.unwrap().expect("due").alert;
+    assert!(a.text.contains("\na1 +$20 +$20 +$20\n"), "{}", a.text);
+    assert!(a.text.contains(" total +700 +20") && !a.text.contains("closed / other"), "{}", a.text);
+}
+
+#[tokio::test]
+async fn an_algo_whose_history_cannot_be_read_is_n_a_and_the_summary_is_sent() {
+    let (held, _d, paths, m) = setup(json!({"accounts": [{"venue": "hyperliquid", "alias": "main"}]})).await;
+    with_algo(&held);
+    held.lock().unwrap().refused.push("/v1/accounts/paper/a1/pnl_history".into());
+
+    let a = pnl::run(&m, &paths, NOW).await.unwrap().expect("due").alert;
+    assert!(a.text.contains("\na1 n/a n/a n/a\n"), "{}", a.text);
+    assert!(a.text.contains("Algos ($):"), "the rest is sent: {}", a.text);
+    assert!(a.text.contains(" total +700 n/a"), "{}", a.text);
+}
+
+/// A spot sale on `main`, the newest trade: 200 of `@107` sold at 70.
+fn with_spot_sale(held: &Shared) {
+    let mut sale = support::row("hyperliquid", "main", NOW - 60_000, json!({}));
+    for (k, v) in [("ticker", "@107"), ("side", "ask"), ("size", "200"), ("price", "70"), ("order_id", "9001"), ("trade_id", "9001")] {
+        sale[k] = json!(v);
+    }
+    held.lock().unwrap().add_history("hyperliquid", "main", "fills", vec![sale]);
+}
+
+fn spot_listing(read_ms: u64) -> Value {
+    json!({"venue": "hyperliquid", "read_at_micros": read_ms * 1_000, "refresh_secs": 300,
+        "pairs": [{"name": "@107", "base": "HYPE", "quote": "USDC", "active": true, "mark": "69.5"}]})
+}
+
+/// The summary's first trade, as its words.
+fn first_trade(text: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let at = lines.iter().position(|l| *l == "Last trades ($):").expect("a trades section");
+    lines[at + 1].to_string()
+}
+
+#[tokio::test]
+async fn a_spot_trade_is_named_by_its_pair_and_priced_from_a_fresh_spot_mark() {
+    let (held, _d, paths, m) = setup(json!({"accounts": [{"venue": "hyperliquid", "alias": "main"}]})).await;
+    with_spot_sale(&held);
+    held.lock().unwrap().spot_pairs.insert("hyperliquid".into(), spot_listing(NOW - 4 * 60_000));
+    let a = pnl::run(&m, &paths, NOW).await.unwrap().expect("due").alert;
+    // Named by its pair: shortened to fit beside the recorded trades' wider
+    // figures, as any name is.
+    let trade = first_trade(&a.text);
+    assert!(trade.starts_with("1m HYPE ") && trade.ends_with(" -14.0k @70 +100"), "{}", a.text);
+    let asked = held.lock().unwrap().asked.clone();
+    assert_eq!(asked.iter().filter(|q| q.starts_with("/v1/spot-pairs/hyperliquid")).count(), 1, "asked once: {asked:?}");
+    assert!(asked.iter().filter(|q| q.starts_with("/v1/prices")).all(|q| !q.contains("%40107") && !q.contains("@107")), "{asked:?}");
+}
+
+#[tokio::test]
+async fn a_stale_spot_mark_prices_nothing_and_no_spot_pairs_keep_the_venues_name() {
+    let (held, _d, paths, m) = setup(json!({"accounts": [{"venue": "hyperliquid", "alias": "main"}]})).await;
+    with_spot_sale(&held);
+    held.lock().unwrap().spot_pairs.insert("hyperliquid".into(), spot_listing(NOW - 12 * 60_000));
+    let a = pnl::run(&m, &paths, NOW).await.unwrap().expect("due").alert;
+    let trade = first_trade(&a.text);
+    assert!(trade.starts_with("1m HYPE ") && trade.ends_with(" -14.0k @70 n/a"), "{}", a.text);
+
+    // A galata-markets with no spot pairs: the venue's name, and still sent.
+    let (held, _d, paths, m) = setup(json!({"accounts": [{"venue": "hyperliquid", "alias": "main"}]})).await;
+    with_spot_sale(&held);
+    let a = pnl::run(&m, &paths, NOW).await.unwrap().expect("due").alert;
+    assert_eq!(first_trade(&a.text), "1m @107 -14.0k @70 n/a", "{}", a.text);
+}
+
+#[tokio::test]
+async fn no_spot_market_asks_for_no_spot_pairs() {
+    let (held, _d, paths, m) = setup(json!({"accounts": [{"venue": "hyperliquid", "alias": "main"}]})).await;
+    pnl::run(&m, &paths, NOW).await.unwrap().expect("due");
+    assert_eq!(held.lock().unwrap().asked_of("/v1/spot-pairs"), 0);
+}

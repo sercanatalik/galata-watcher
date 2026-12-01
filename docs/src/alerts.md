@@ -92,7 +92,10 @@ done. A Hyperliquid account's windows are the venue's own (perps, spot and
 vaults). A Derive subaccount's are the change in its recorded value over each
 window, labelled a value change: a deposit or withdrawal in the window moves
 it too. With more than one account, each account's windows come under its
-alias. Fills of
+alias. Each registered algo has a row of its own after the accounts: its
+paper account's PnL since its last reset, as its positions are marked now,
+less the PnL at each window's start (a window older than the reset counts
+from zero), with a line saying so. Fills of
 one order count as one trade, at their average price.
 
 ```text
@@ -109,16 +112,16 @@ main
 owner_s3
  ETH 2400P     +11.8k -235
 Last trades ($)
- 9m BTC +0.05 @59,300  +40
- 1h ETH    -2 @3,012   -88
- 2d BTC  +0.5 @58,410 +845
+ 9m BTC     +2,965 @59,300  +40
+ 1h ETH     -6,024 @3,012   -88
+ 7h HYPE sp -12.8k @64     +117
 Algos ($)
-               Δ uPnL Real
+                 Δ  All
 a1
- BTC      -2,000   -1  +12
- HYPE     +1,002   +2
- SOL                   +31
- total      -998   +1  +43
+ BTC        -2,000  +11
+ HYPE       +1,002   +2
+ SOL                +31
+ total        -998  +44
 a1: VaR 99% $95, gross $3,002
 Net Δ ($)
           Book  Algos    Net
@@ -140,9 +143,12 @@ Diversification          $1,000
 
 **Algos ($)** lists each registered algo's open positions, from its paper
 account, under the algo's name: each one's dollar risk (`Δ`, size times
-mark) and its unrealised PnL, and what it realised over the last 24 hours
-(`Real`: its fills' closed PnL less their fees), a market closed out in that
-time on a row of its own, with a total where there is more than one, then a
+mark) and what the algo has made in it since its last reset (`All`: its
+fills' closed PnL less their fees, its unrealised PnL and the funding it
+received), a market closed out since the reset on a row of its own with a
+blank `Δ`. The total's `All` is the algo's own PnL, the figure in the grid,
+and a `closed / other` row states whatever the markets' rows do not hold of
+it (funding on a market since closed). Then a
 line per algo with its own 1-day VaR at 99% and gross, from galata-risk's
 measurement of its paper account (`/v1/risk/paper/{alias}`), which is apart
 from the book's: `risk unavailable` where it cannot be had. Then
@@ -154,12 +160,16 @@ that cannot be read reads `Algos: could not be read.`, and the rest of the
 summary is sent as ever. Paper accounts stay out of the book's own windows,
 positions and digest.
 
-In **Last trades ($)** each trade reads its age, its market, its size
-(positive bought, negative sold, to four significant figures), its average
-price (to five) and what it has made since at its market's mark now: the
-held position's mark, else Hyperliquid's. A Derive market no longer held has
-no mark and reads `n/a`. A market drops its `xyz:` prefix here (`BRENTOIL`, not
-`xyz:BRENTOIL`), so its name fits.
+In **Last trades ($)** each trade reads its age, its market, its dollar
+notional (size times average price, positive bought, negative sold), its
+average price (to five significant figures) and what it has made since at
+its market's mark now: the held position's mark, else Hyperliquid's. A
+Derive market no longer held has no mark and reads `n/a`. A market drops its
+`xyz:` prefix here (`BRENTOIL`, not `xyz:BRENTOIL`), so its name fits. A
+Hyperliquid spot pair, which the venue names by index (`@107`), reads as its
+base and `sp` where quoted in USDC (`HYPE sp`), from galata-markets' spot
+pairs, and is marked by them where their mark is no more than ten minutes
+old; where they cannot be had it keeps the venue's name and reads `n/a`.
 
 In **Open positions ($)** both figures are dollars:
 - **Δ** is the position's dollar risk, positive for long exposure. A

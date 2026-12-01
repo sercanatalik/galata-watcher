@@ -371,7 +371,7 @@ impl Fill {
 /// History asks in windows of at most this.
 const WINDOW_MS: u64 = 30 * 24 * HOUR_MS;
 
-async fn rows(client: &Client, account: &AccountRef, kind: &str, from_ms: u64, to_ms: u64) -> Result<Vec<Row>, ClientError> {
+pub(crate) async fn rows(client: &Client, account: &AccountRef, kind: &str, from_ms: u64, to_ms: u64) -> Result<Vec<Row>, ClientError> {
     let mut out = Vec::new();
     let mut from = from_ms;
     while from < to_ms {
@@ -453,8 +453,12 @@ pub struct PnlPoint {
 
 /// One account's PnL history points in `[from, to)`, oldest first.
 pub async fn pnl_points(client: &Client, account: &AccountRef, from_ms: u64, to_ms: u64) -> Result<Vec<PnlPoint>, ClientError> {
-    let mut out: Vec<PnlPoint> = rows(client, account, "pnl_history", from_ms, to_ms)
-        .await?
+    Ok(pnl_points_of(&rows(client, account, "pnl_history", from_ms, to_ms).await?))
+}
+
+/// `pnl_history` rows as points, oldest first.
+pub fn pnl_points_of(rows: &[Row]) -> Vec<PnlPoint> {
+    let mut out: Vec<PnlPoint> = rows
         .iter()
         .map(|r| PnlPoint {
             window: client::text(r, "window").unwrap_or_default().to_string(),
@@ -464,7 +468,7 @@ pub async fn pnl_points(client: &Client, account: &AccountRef, from_ms: u64, to_
         })
         .collect();
     out.sort_by_key(|p| p.time_ms);
-    Ok(out)
+    out
 }
 
 #[cfg(test)]
