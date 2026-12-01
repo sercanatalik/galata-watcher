@@ -10,15 +10,19 @@
 # from warm engines, and lets watch-the-stream hold no processor. 3.4.2 or
 # later: 3.4.0 dropped every concurrency slot on a restart, so twelve
 # watch-the-stream runs held the whole pool for seven hours (2026-12-01),
-# and 3.4.2 stops a run cancelled as an engine takes it. Capped below 4: the lane leans on `Cron`, code rules and `after_consecutive`, and
-# a major bump is where those move.
+# and 3.4.2 stops a run cancelled as an engine takes it. 3.5.0 or later:
+# 3.4.3 stops a run being handed to two engines and left with neither, which
+# stalled a one-at-a-time check's schedule for good, and 3.5.0 adds engines
+# that serve the whole lane (upgrade-galata-lanes-cereyan-3-5). Capped below
+# 4: the lane leans on `Cron`, code rules and `after_consecutive`, and a major
+# bump is where those move.
 
 [project]
 name = "galata-watcher-lane"
 version = "0.1.0"
 description = "The schedule and alert rules of galata-watcher"
 requires-python = ">=3.11"
-dependencies = ["cereyan>=3.4.2,<4"]
+dependencies = ["cereyan>=3.5.0,<4"]
 
 [dependency-groups]
 dev = ["pytest>=8"]

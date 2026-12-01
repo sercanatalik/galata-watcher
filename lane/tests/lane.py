@@ -300,7 +300,12 @@ def every_flow_has_an_engine_of_its_own_with_room_to_spare():
     server = tomllib.loads((lane / "cereyan.toml").read_text())["server"]
     assert len(modules) >= 9
     assert server["warm_engines"] >= len(modules) + 2, f"{len(modules)} flow modules, {server['warm_engines']} warm engines"
-    assert server["max_engines"] <= 4, "processors cannot exceed the container's CPUs"
+    # Every run spawns a binary that works on the container's CPUs, so more
+    # processors than CPUs would only share them. cereyan 3.5 applies
+    # max_engines as given, even above the CPU count, so the lane holds the
+    # ceiling itself. The container has `container`'s default of 4 CPUs:
+    # scripts/run-container.sh passes no --cpus.
+    assert server["max_engines"] <= 4, "more processors than the container's 4 CPUs"
 
 
 def the_stream_holds_no_processor_while_it_waits():
