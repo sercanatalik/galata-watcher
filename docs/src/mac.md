@@ -9,7 +9,12 @@ it again at login. A third, `com.galata.watcher.host`, runs natively, outside
 any container: every five minutes `scripts/host-snapshot.sh` writes a
 snapshot of the Mac (memory, CPU, the Data volume) to
 `var/data/host-snapshot.json`, which the lane reports. From inside its
-container the lane could measure only the container's VM.
+container the lane could measure only the container's VM. A fourth,
+`com.galata.watcher.logs`, also native, runs `scripts/rotate-logs.sh` every
+hour: each `var/logs/*.log` over 20 MiB is copied aside compressed
+(`<name>.log.1.gz`, five kept) and emptied in place, where its service goes
+on writing with no restart. `scripts/check-rotate-logs.sh` proves it in a
+scratch folder.
 
 | | |
 |---|---|
@@ -86,7 +91,7 @@ container exec gw-lane cereyan runs ls --state Failed
 ```
 
 **Removing it.** `launchd/install.sh --uninstall` stops and removes the
-three agents and leaves `var/` alone.
+four agents and leaves `var/` alone.
 
 **Looking at the host snapshot.** `scripts/host-snapshot.sh --print` prints
 what the collector would write, without writing it. A figure it could not

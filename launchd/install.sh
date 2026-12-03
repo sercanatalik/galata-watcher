@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 #
 # Install galata-watcher on this Mac as two launchd agents running Apple
-# containers (design decision 11), and a third, native, that measures the
-# host for them (add-host-status-report); or remove all three.
+# containers (design decision 11), and two native ones: one that measures the
+# host for them (add-host-status-report), one that rotates var/logs hourly
+# (scripts/rotate-logs.sh); or remove all four.
 #
 #   launchd/install.sh              build the image, check, load the agents
 #   launchd/install.sh --no-build   the same with the image already built
@@ -26,9 +27,10 @@ IMAGE="${GALATA_WATCHER_IMAGE:-galata-watcher:latest}"
 AGENTS="$HOME/Library/LaunchAgents"
 DOMAIN="gui/$(id -u)"
 # The container services, and every agent: those plus the host collector,
-# which runs natively (a container sees only its VM).
+# which runs natively (a container sees only its VM), and the hourly log
+# rotation (scripts/rotate-logs.sh), native too.
 SERVICES=(lane api)
-AGENT_NAMES=("${SERVICES[@]}" host)
+AGENT_NAMES=("${SERVICES[@]}" host logs)
 
 say() { echo "install: $*"; }
 refuse() { echo "install: REFUSED — $1" >&2; exit 2; }

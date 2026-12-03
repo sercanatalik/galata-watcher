@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The log rotation: every hour, each var/logs/*.log over 20 MiB is copied
+  aside compressed and emptied in place, five copies kept
+  (scripts/rotate-logs.sh). Native, as the host collector is: it works on
+  this Mac's files. A template: launchd/install.sh replaces @ROOT@ with the
+  checkout's path. launchd never starts it twice at once.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.galata.watcher.logs</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>@ROOT@/scripts/rotate-logs.sh</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>@ROOT@</string>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>StartInterval</key>
+  <integer>3600</integer>
+  <key>StandardOutPath</key>
+  <string>@ROOT@/var/logs/logs.out</string>
+  <key>StandardErrorPath</key>
+  <string>@ROOT@/var/logs/logs.out</string>
+</dict>
+</plist>
