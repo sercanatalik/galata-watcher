@@ -2,7 +2,7 @@
 
 **How an account is named.** A message names an account by the label its
 venue gives it, such as the label of a Derive subaccount set on derive.xyz,
-and by its alias (`owner_s3`, `main`) where it has none. A label two accounts
+and by its alias (`example_derive_s1`, `example`) where it has none. A label two accounts
 share, or one that is another account's alias, names neither: both are named
 by alias. A changed label is used from the first message after galata-datawatch's
 next wallet snapshot. Configuration, history and the API keep the alias.
@@ -12,7 +12,8 @@ Every message goes to the Telegram chat in the
 a group with [topics](configuration.md#topics-a-quiet-phone): fills,
 liquidations, near liquidation and call levels to `risk`, the market update
 and move alerts to `markets`, the PnL summary and the digest to `book`, and
-health, the deployment's and the host's, to `ops`. Fills, liquidations and a Derive subaccount's
+health, the deployment's and the host's, to `ops`, and each algo's trades
+and switches to `algos`. Fills, liquidations and a Derive subaccount's
 near liquidation come from galata-markets' live account stream and are sent
 within seconds; call levels, and a Hyperliquid position's near liquidation
 (against its market's mark), are judged every minute; the summaries are sent
@@ -28,16 +29,16 @@ sent again at once as plain text.
 
 | When | Message |
 |---|---|
-| A take-profit fills | 🟢 `ETH take-profit filled on main: sold 0.5 at 3,400` |
-| A stop-loss fills | 🔴 `ETH stop-loss filled on main: sold 0.5 at 2,900` |
-| A position is liquidated | 🚨 `BTC long LIQUIDATED on main: 0.1 at 52,000` |
-| A Derive subaccount is placed under liquidation | 🚨 `owner_s3 UNDER LIQUIDATION: the venue is liquidating the subaccount` |
-| A position nears liquidation | ⚠️ `BTC near liquidation on main: mark 54,000, liquidation 52,000, 3.7% away` |
-| A Derive subaccount nears liquidation | ⚠️ `owner_s3 near liquidation: value 10,000, net maintenance margin 1,200, 12% of value` |
+| A take-profit fills | 🟢 `ETH take-profit filled on example: sold 0.5 at 3,400` |
+| A stop-loss fills | 🔴 `ETH stop-loss filled on example: sold 0.5 at 2,900` |
+| A position is liquidated | 🚨 `BTC long LIQUIDATED on example: 0.1 at 52,000` |
+| A Derive subaccount is placed under liquidation | 🚨 `example_derive_s1 UNDER LIQUIDATION: the venue is liquidating the subaccount` |
+| A position nears liquidation | ⚠️ `BTC near liquidation on example: mark 54,000, liquidation 52,000, 3.7% away` |
+| A Derive subaccount nears liquidation | ⚠️ `example_derive_s1 near liquidation: value 10,000, net maintenance margin 1,200, 12% of value` |
 | A price crosses a call level | 🔔 `BTC crossed below 58,000: weekly support` |
 | A watched market moves the step from its pin | ▲ `ETH up 1.3% to 3,412.5 (pinned 3,368.7)` |
 
-- **Each alert names the account** by its alias: `main`, `owner_s3`.
+- **Each alert names the account** by its alias: `example`, `example_derive_s1`.
 - **Stop alerts** (take-profit and stop-loss) have one switch for every
   ticker: `stop_alerts`. A stop or take-profit is told by its order: on
   Hyperliquid by the order type, on Derive by its trigger type. An order's
@@ -73,7 +74,7 @@ last digest.
 🗓 Daily digest, 2026-11-20
 Open positions
            Δ  24h SL TP  Liq
-main
+example
  BTC +$30.0k +$120 ✓  ✗  8.2%
  ETH -$12.0k  -$45 ✗  ✓   21%
 ⚠️ No stop-loss: ETH
@@ -105,11 +106,11 @@ one order count as one trade, at their average price.
 All-time  +$18,870
 Open positions ($)
                     Δ  24h
-main
+example
  BTC           +30.0k +912
  ETH           -12.0k -140
  closed / other       +463
-owner_s3
+example_derive_s1
  ETH 2400P     +11.8k -235
 Last trades ($)
  9m BTC     +2,965 @59,300  +40
@@ -171,6 +172,12 @@ Hyperliquid spot pair, which the venue names by index (`@107`), reads as its
 base and `sp` where quoted in USDC (`HYPE sp`), from galata-markets' spot
 pairs, and is marked by them where their mark is no more than ten minutes
 old; where they cannot be had it keeps the venue's name and reads `n/a`.
+
+An account that holds no position and has gained or lost nothing over 24
+hours is left out, whatever its balance; one emptied today is still shown,
+with the day's change. Every table row is at most 32 characters, so none
+wraps on a phone: a name that would make a row longer is cut and ends with
+`…`.
 
 In **Open positions ($)** both figures are dollars:
 - **Δ** is the position's dollar risk, positive for long exposure. A
@@ -286,6 +293,24 @@ when it is back. A market taken off the watchlist forgets its pin, and so
 does every market when `move_alerts` is set to `false`; either way the next
 reading pins afresh. The readings are five minutes apart, so a spike that
 turns back within them is not seen. There are no quiet hours.
+
+## Algo trades
+
+galata-markets' algos (`add-algo-trade-alerts`) each trade on a paper
+account of their own. The watcher reads the registry (`GET /v1/algos`) every
+minute, follows each algo's account, and posts each of its orders once
+filled, its fills combined:
+
+```text
+🤖 a1 bought 10 HYPE (hyperliquid) at 40.00
+position 10 HYPE
+```
+
+and each enable or disable, with who made it. A paper account no algo trades
+is not followed, and no risk alert is ever made from an algo's account. The
+watcher's galata-markets token needs paper reads, which galata-markets grants
+it. Each goes to the `algos` topic, and to nowhere while that topic has no
+thread (see [Topics](configuration.md#topics-a-quiet-phone)).
 
 ## The deployment's health
 
