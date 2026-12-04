@@ -44,11 +44,11 @@ async fn a_hyperliquid_position_without_a_mark_takes_its_markets_fresh_mark() {
     })
     .await;
     let positions = vec![
-        position("hyperliquid", "main", "xyz:CL", None),
-        position("hyperliquid", "main", "HYPE", None),
-        position("hyperliquid", "main", "GONE", None),
-        position("hyperliquid", "main", "BTC", Some("61000")),
-        position("derive-xyz", "owner_s3", "ETH-PERP", None),
+        position("hyperliquid", "acct", "xyz:CL", None),
+        position("hyperliquid", "acct", "HYPE", None),
+        position("hyperliquid", "acct", "GONE", None),
+        position("hyperliquid", "acct", "BTC", Some("61000")),
+        position("derive-xyz", "purse_s3", "ETH-PERP", None),
     ];
     let out = source::with_marks(&client, positions, NOW).await.unwrap();
     let marks: Vec<_> = out.iter().map(|p| (p.market.as_str(), p.mark)).collect();
@@ -69,7 +69,7 @@ async fn a_hyperliquid_position_without_a_mark_takes_its_markets_fresh_mark() {
 #[tokio::test]
 async fn nothing_is_asked_when_no_position_needs_a_mark() {
     let (held, client) = stand_in(|_| {}).await;
-    let positions = vec![position("hyperliquid", "main", "BTC", Some("61000")), position("derive-xyz", "owner_s3", "ETH-PERP", None)];
+    let positions = vec![position("hyperliquid", "acct", "BTC", Some("61000")), position("derive-xyz", "purse_s3", "ETH-PERP", None)];
     let out = source::with_marks(&client, positions.clone(), NOW).await.unwrap();
     assert_eq!(out, positions);
     assert_eq!(held.lock().unwrap().asked_of("/v1/prices"), 0);

@@ -666,13 +666,13 @@ mod tests {
         due(c, sent, ms(at)).map(|s| s.id)
     }
 
-    fn main() -> AccountRef {
-        AccountRef::new("hyperliquid", "main")
+    fn acct() -> AccountRef {
+        AccountRef::new("hyperliquid", "acct")
     }
 
     fn position(coin: &str, szi: &str) -> Position {
         Position {
-            account: main(),
+            account: acct(),
             market: coin.into(),
             size: szi.parse().unwrap(),
             mark: Some(Decimal::ONE_HUNDRED),
@@ -683,11 +683,11 @@ mod tests {
 
     /// One account's windows, as the summary takes them.
     fn one(w: Windows) -> Vec<(AccountRef, Windows)> {
-        vec![(main(), w)]
+        vec![(acct(), w)]
     }
 
     fn by_key(pairs: &[(&str, &str)]) -> HashMap<String, Decimal> {
-        pairs.iter().map(|(m, v)| (format!("hyperliquid/main/{m}"), d(v))).collect()
+        pairs.iter().map(|(m, v)| (format!("hyperliquid/acct/{m}"), d(v))).collect()
     }
 
     fn d(s: &str) -> Decimal {
@@ -767,11 +767,11 @@ mod tests {
     #[test]
     fn three_windows_are_one_grid_row() {
         let m = message("14:30", &one(windows("1234.6", "-4102.2", "18870")), &[], &HashMap::new(), &[]);
-        assert_eq!(m.plain(), "PnL summary, 14:30\n24h 30D All\nmain +$1,235 -$4,102 +$18.9k\nNo open positions.");
+        assert_eq!(m.plain(), "PnL summary, 14:30\n24h 30D All\nacct +$1,235 -$4,102 +$18.9k\nNo open positions.");
         assert_eq!(
             m.html(),
             "📊 <b>PnL summary, 14:30</b>\n\
-             <blockquote><code>         24h     30D     All</code>\n<code>main +$1,235 -$4,102 +$18.9k</code></blockquote>\n\
+             <blockquote><code>         24h     30D     All</code>\n<code>acct +$1,235 -$4,102 +$18.9k</code></blockquote>\n\
              No open positions."
         );
     }
@@ -783,7 +783,7 @@ mod tests {
             ..windows("10", "20", "0")
         };
         let t = text("09:00", &one(w), &[position("BTC", "1")], &HashMap::new(), &[]);
-        assert!(t.contains("main +$10 +$20 n/a"), "{t}");
+        assert!(t.contains("acct +$10 +$20 n/a"), "{t}");
     }
 
     #[test]
@@ -791,7 +791,7 @@ mod tests {
         let never_funded = (AccountRef::new("derive-xyz", "sub_a"), Windows { value_change: true, ..Windows::default() });
         let idle = (AccountRef::new("derive-xyz", "sub_b"), Windows { all_time: Some(Decimal::ZERO), value_change: true, ..Windows::default() });
         let emptied = (AccountRef::new("derive-xyz", "sub_c"), Windows { day: Some(d("-500")), value_change: true, ..Windows::default() });
-        let t = text("14:30", &[(main(), windows("1", "2", "3")), never_funded.clone(), idle, emptied], &[], &HashMap::new(), &[]);
+        let t = text("14:30", &[(acct(), windows("1", "2", "3")), never_funded.clone(), idle, emptied], &[], &HashMap::new(), &[]);
         assert!(!t.contains("sub_a") && !t.contains("sub_b"), "{t}");
         assert!(t.contains("sub_c -$500 n/a n/a") && t.contains("Value change: sub_c"), "{t}");
         let t = text("14:30", std::slice::from_ref(&never_funded), &[], &HashMap::new(), &[]);
@@ -802,7 +802,7 @@ mod tests {
     fn an_account_holding_a_position_is_shown_without_a_days_change() {
         let w = Windows::default();
         let t = text("14:30", &one(w), &[position("BTC", "1")], &HashMap::new(), &[]);
-        assert!(t.contains("main n/a n/a n/a"), "{t}");
+        assert!(t.contains("acct n/a n/a n/a"), "{t}");
     }
 
     #[test]
@@ -811,12 +811,12 @@ mod tests {
         let m = message("14:30", &one(windows("1235", "-4102", "18870")), &[position("BTC", "0.5"), position("ETH", "-2")], &pnl, &[]);
         assert_eq!(
             m.plain(),
-            "PnL summary, 14:30\n24h 30D All\nmain +$1,235 -$4,102 +$18.9k\n\
-             Open positions ($):\nΔ 24h\nmain\n BTC +50 +912\n ETH -200 -140\n closed / other +463"
+            "PnL summary, 14:30\n24h 30D All\nacct +$1,235 -$4,102 +$18.9k\n\
+             Open positions ($):\nΔ 24h\nacct\n BTC +50 +912\n ETH -200 -140\n closed / other +463"
         );
         assert!(
             m.html().ends_with(
-                "<b>Open positions ($)</b>\n<blockquote><code>                   Δ  24h</code>\n<code>main</code>\n\
+                "<b>Open positions ($)</b>\n<blockquote><code>                   Δ  24h</code>\n<code>acct</code>\n\
                  <code> BTC             +50 +912</code>\n<code> ETH            -200 -140</code>\n\
                  <code> closed / other      +463</code></blockquote>"
             ),
@@ -827,7 +827,7 @@ mod tests {
 
     fn fill(coin: &str, side: &str, sz: &str, px: &str, time: u64, tid: u64, oid: u64) -> Fill {
         Fill {
-            account: main(),
+            account: acct(),
             market: coin.into(),
             side: if side == "B" { Side::Buy } else { Side::Sell },
             size: d(sz),
@@ -885,7 +885,7 @@ mod tests {
         let m = message("14:30", &one(windows("1235", "-4102", "18870")), &[], &HashMap::new(), &trades);
         assert_eq!(
             m.plain(),
-            "PnL summary, 14:30\n24h 30D All\nmain +$1,235 -$4,102 +$18.9k\nNo open positions.\n\
+            "PnL summary, 14:30\n24h 30D All\nacct +$1,235 -$4,102 +$18.9k\nNo open positions.\n\
              Last trades ($):\n9m BTC -2,965 @59,300 -40\n1d ETH +3,615 @3,012.5 n/a"
         );
         assert!(
@@ -960,7 +960,7 @@ mod tests {
         let extras = algo_extras(&[("a1", windows("250", "250", "250"), true), ("idle", windows("0", "40", "40"), false)]);
         let t = full(&one(windows("1235", "-4102", "18870")), &extras);
         assert!(
-            t.starts_with("PnL summary, 14:30\n24h 30D All\nmain +$1,235 -$4,102 +$18.9k\na1 +$250 +$250 +$250\nAlgos: since last reset.\n"),
+            t.starts_with("PnL summary, 14:30\n24h 30D All\nacct +$1,235 -$4,102 +$18.9k\na1 +$250 +$250 +$250\nAlgos: since last reset.\n"),
             "{t}"
         );
         assert!(!t.contains("idle"), "an idle algo is left out: {t}");
@@ -989,7 +989,7 @@ mod tests {
     #[test]
     fn a_position_drops_the_xyz_prefix_as_a_trade_does() {
         let t = text("14:30", &one(windows("1", "2", "3")), &[position("xyz:GOLD", "2")], &HashMap::new(), &[]);
-        assert!(t.contains("\nmain\n GOLD +200 n/a"), "{t}");
+        assert!(t.contains("\nacct\n GOLD +200 n/a"), "{t}");
         assert!(!t.contains("xyz:"), "{t}");
     }
 
@@ -1006,7 +1006,7 @@ mod tests {
     #[test]
     fn an_option_reads_alike_in_positions_and_trades() {
         let mut held = position("ETH-20270319-2400-P", "-5");
-        held.account = AccountRef::new("derive-xyz", "owner_s3");
+        held.account = AccountRef::new("derive-xyz", "purse_s3");
         let traded = Trade { market: "ETH-20270226-2400-P".into(), side: Side::Sell, size: d("3"), price: d("88"), time_ms: 0, mark: None };
         let solo = Trade { market: "ETH-20270319-2800-C".into(), side: Side::Sell, size: d("5"), price: d("40"), time_ms: 0, mark: None };
         let w = Windows { value_change: true, ..windows("1", "2", "3") };
@@ -1017,7 +1017,7 @@ mod tests {
 
     #[test]
     fn every_row_of_a_crowded_summary_fits_the_phone() {
-        let s3 = AccountRef::new("derive-xyz", "owner_s3");
+        let s3 = AccountRef::new("derive-xyz", "purse_s3");
         let long = AccountRef::new("hyperliquid", "a_rather_long_alias");
         let on = |a: &AccountRef, market: &str, size: &str| Position { account: a.clone(), ..position(market, size) };
         let positions = [
@@ -1029,7 +1029,7 @@ mod tests {
         ];
         let pnl: HashMap<String, Decimal> = positions.iter().map(|p| (daypnl::key(p), d("-123456.78"))).collect();
         let big = windows("-1234567", "98765432", "-99999");
-        let windows = [(main(), big.clone()), (s3.clone(), Windows { value_change: true, ..big.clone() }), (long.clone(), big)];
+        let windows = [(acct(), big.clone()), (s3.clone(), Windows { value_change: true, ..big.clone() }), (long.clone(), big)];
         let trade = |market: &str, size: &str, price: &str| Trade { market: market.into(), side: Side::Sell, size: d(size), price: d(price), time_ms: 0, mark: Some(d(price)) };
         let trades = [
             ("59m".to_string(), trade("ETH-20270619-2400-P", "12.345", "1234.56")),
@@ -1045,23 +1045,23 @@ mod tests {
 
     #[test]
     fn a_labelled_account_is_named_by_its_label_and_escaped() {
-        let s3 = AccountRef::new("derive-xyz", "owner_s3");
+        let s3 = AccountRef::new("derive-xyz", "purse_s3");
         let listed = [crate::client::Listed { venue: s3.venue.clone(), alias: s3.alias.clone(), name: Some("vol <book>".into()), kinds: Default::default() }];
         let display = names::Display::from_listing(&listed);
         let held = Position { account: s3.clone(), ..position("ETH-PERP", "1") };
-        let w = [(main(), windows("1", "2", "3")), (s3.clone(), Windows { value_change: true, ..windows("4", "5", "6") })];
+        let w = [(acct(), windows("1", "2", "3")), (s3.clone(), Windows { value_change: true, ..windows("4", "5", "6") })];
         let m = message_named("14:30", &w, &[held], &HashMap::new(), &[], &HashMap::new(), &display);
         let t = m.plain();
         assert!(t.contains("\nvol <book> +$4 +$5 +$6\n"), "the grid row: {t}");
         assert!(t.contains("Value change: vol <book>"), "{t}");
         assert!(t.contains("Open positions ($):\nΔ 24h\nvol <book>\n ETH"), "the group: {t}");
-        assert!(!t.contains("owner_s3"), "{t}");
+        assert!(!t.contains("purse_s3"), "{t}");
         assert!(m.html().contains("vol &lt;book&gt;") && !m.html().contains("vol <book>"), "escaped: {}", m.html());
     }
 
     #[test]
     fn the_longest_option_names_fit_beside_six_character_figures() {
-        let s3 = AccountRef::new("derive-xyz", "owner_s3");
+        let s3 = AccountRef::new("derive-xyz", "purse_s3");
         let opt = |market: &str| Position { account: s3.clone(), delta: Some(d("-0.41")), ..position(market, "-30") };
         let positions = [opt("ETH-20270129-1600-P"), opt("ETH-20270429-1600-P")];
         let pnl: HashMap<String, Decimal> = positions.iter().map(|p| (daypnl::key(p), d("-1234"))).collect();
@@ -1093,7 +1093,7 @@ mod tests {
             ..windows("0", "1", "2")
         };
         let t = text("14:30", &one(w), &[position("BTC", "1")], &pnl, &[]);
-        assert!(t.contains("main n/a") && !t.contains("closed / other"), "{t}");
+        assert!(t.contains("acct n/a") && !t.contains("closed / other"), "{t}");
     }
 
     fn point(window: &str, time_ms: u64, pnl: Option<&str>, value: Option<&str>) -> PnlPoint {
@@ -1132,9 +1132,9 @@ mod tests {
             now,
         );
         assert_eq!((w.day, w.month, w.all_time), (Some(d("450")), Some(d("1450")), Some(d("1450"))));
-        let derive = (AccountRef::new("derive-xyz", "owner_s3"), w);
+        let derive = (AccountRef::new("derive-xyz", "purse_s3"), w);
         let t = text("14:30", std::slice::from_ref(&derive), &[], &HashMap::new(), &[]);
-        assert!(t.starts_with("PnL summary, 14:30\n24h 30D All\nowner_s3 +$450 +$1,450 +$1,450\nValue change: owner_s3\n"), "{t}");
+        assert!(t.starts_with("PnL summary, 14:30\n24h 30D All\npurse_s3 +$450 +$1,450 +$1,450\nValue change: purse_s3\n"), "{t}");
         // A subaccount newer than the window has none for it.
         let young = Windows::value_changes(&[point("3600", now - 60_000, None, Some("9450"))], now);
         assert_eq!((young.day, young.month, young.all_time), (None, None, Some(Decimal::ZERO)));
@@ -1145,24 +1145,24 @@ mod tests {
 
     #[test]
     fn several_accounts_each_have_their_windows_and_reconciliation() {
-        let derive = AccountRef::new("derive-xyz", "owner_s3");
+        let derive = AccountRef::new("derive-xyz", "purse_s3");
         let mut eth = position("ETH-PERP", "1");
         eth.account = derive.clone();
         let mut dw = windows("450", "1450", "1450");
         dw.value_change = true;
         let t = text(
             "14:30",
-            &[(main(), windows("1235", "-4102", "18870")), (derive, dw)],
+            &[(acct(), windows("1235", "-4102", "18870")), (derive, dw)],
             &[position("BTC", "0.5"), eth],
             &by_key(&[("BTC", "912")]),
             &[],
         );
-        // owner_s3's are value changes: no closed / other row for it.
+        // purse_s3's are value changes: no closed / other row for it.
         assert_eq!(
             t,
-            "PnL summary, 14:30\n24h 30D All\nmain +$1,235 -$4,102 +$18.9k\nowner_s3 +$450 +$1,450 +$1,450\n\
-             Value change: owner_s3\n\
-             Open positions ($):\nΔ 24h\nmain\n BTC +50 +912\n closed / other +323\nowner_s3\n ETH +100 n/a"
+            "PnL summary, 14:30\n24h 30D All\nacct +$1,235 -$4,102 +$18.9k\npurse_s3 +$450 +$1,450 +$1,450\n\
+             Value change: purse_s3\n\
+             Open positions ($):\nΔ 24h\nacct\n BTC +50 +912\n closed / other +323\npurse_s3\n ETH +100 n/a"
         );
     }
 }

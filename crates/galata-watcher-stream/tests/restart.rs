@@ -40,7 +40,7 @@ struct Bus {
 type Shared = Arc<Mutex<Bus>>;
 
 fn envelope(kind: &str, at_ms: i64, fields: Value) -> Value {
-    json!({"address": {"Account": {"venue": "hyperliquid", "account": "main"}}, "seq": 0,
+    json!({"address": {"Account": {"venue": "hyperliquid", "account": "acct"}}, "seq": 0,
         "at_micros": at_ms * 1000, "recv_micros": at_ms * 1000, "event": {kind: fields}})
 }
 
@@ -77,7 +77,7 @@ fn row(e: &Value) -> Value {
     let market = r.as_object_mut().unwrap().remove("market").unwrap();
     r["ticker"] = market;
     r["venue"] = json!("hyperliquid");
-    r["account"] = json!("main");
+    r["account"] = json!("acct");
     r["at_micros"] = e["at_micros"].clone();
     r["recv_micros"] = e["recv_micros"].clone();
     r
@@ -95,7 +95,7 @@ async fn serve(bus: Shared) -> String {
                 async move { axum::Json(json!({"algos": bus.lock().unwrap().algos.clone()})) }
             }),
         )
-        .route("/v1/accounts", get(|| async { axum::Json(json!({"accounts": [{"venue": "hyperliquid", "alias": "main", "kinds": {}}], "stream_reached": true})) }))
+        .route("/v1/accounts", get(|| async { axum::Json(json!({"accounts": [{"venue": "hyperliquid", "alias": "acct", "kinds": {}}], "stream_reached": true})) }))
         .route(
             "/v1/accounts/{venue}/{alias}/{kind}",
             get(move |Path((_, _, kind)): Path<(String, String, String)>, Query(q): Query<Vec<(String, i64)>>| {
@@ -246,8 +246,8 @@ async fn a_restart_neither_misses_nor_repeats_an_event() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     stop(&bus, "o1", now_ms());
     let (first, _) = w.alerts(1, true).await;
-    assert_eq!(ids(&first), ["sl-hyperliquid-main-o1"]);
-    assert_eq!(first[0]["text"], json!("BTC stop-loss filled on main: sold 0.5 at 61,240"));
+    assert_eq!(ids(&first), ["sl-hyperliquid-acct-o1"]);
+    assert_eq!(first[0]["text"], json!("BTC stop-loss filled on acct: sold 0.5 at 61,240"));
     assert_eq!(first[0]["topic"], json!("risk"), "a stop-loss is routed to the risk topic");
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(saved_last_id(dir.path()), Some(2), "saved once acknowledged");
@@ -257,11 +257,11 @@ async fn a_restart_neither_misses_nor_repeats_an_event() {
     stop(&bus, "o2", now_ms());
     let mut w = Watcher::start(dir.path());
     let (second, _) = w.alerts(1, true).await;
-    assert_eq!(ids(&second), ["sl-hyperliquid-main-o2"], "o1 not again, o2 not missed");
+    assert_eq!(ids(&second), ["sl-hyperliquid-acct-o2"], "o1 not again, o2 not missed");
     // And a live one after it.
     stop(&bus, "o3", now_ms());
     let (third, _) = w.alerts(1, true).await;
-    assert_eq!(ids(&third), ["sl-hyperliquid-main-o3"]);
+    assert_eq!(ids(&third), ["sl-hyperliquid-acct-o3"]);
     tokio::time::sleep(Duration::from_millis(200)).await;
     w.kill().await;
     assert_eq!(saved_last_id(dir.path()), Some(6));
@@ -272,7 +272,7 @@ async fn a_restart_neither_misses_nor_repeats_an_event() {
         .lines()
         .map(|l| serde_json::from_str::<Value>(l).unwrap()["id"].as_str().unwrap().to_string())
         .collect();
-    assert_eq!(history, ["sl-hyperliquid-main-o1", "sl-hyperliquid-main-o2", "sl-hyperliquid-main-o3"]);
+    assert_eq!(history, ["sl-hyperliquid-acct-o1", "sl-hyperliquid-acct-o2", "sl-hyperliquid-acct-o3"]);
 
     let asked = bus.lock().unwrap().asked.clone();
     // A first start reads history from its own time, and follows on from
@@ -321,7 +321,7 @@ async fn after_the_stream_has_aged_the_stop_made_while_down_is_read_from_history
     bus.lock().unwrap().oldest = 100;
     let mut w = Watcher::start(dir.path());
     let (caught, _) = w.alerts(1, true).await;
-    assert_eq!(ids(&caught), ["sl-hyperliquid-main-o2"]);
+    assert_eq!(ids(&caught), ["sl-hyperliquid-acct-o2"]);
     assert_eq!(caught[0]["late"], json!(true));
     assert!(caught[0]["text"].as_str().unwrap().starts_with("[late: happened"), "{}", caught[0]["text"]);
     let read: Vec<String> = bus.lock().unwrap().history.iter().map(|(k, _, _)| k.clone()).collect();
@@ -346,7 +346,7 @@ async fn an_algo_trade_waits_for_the_algos_topic_and_is_then_posted_into_it() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     stop(&bus, "o1", now_ms());
     let (printed, _) = w.alerts(1, true).await;
-    assert_eq!(ids(&printed), ["sl-hyperliquid-main-o1"], "the algo's trade is not printed");
+    assert_eq!(ids(&printed), ["sl-hyperliquid-acct-o1"], "the algo's trade is not printed");
     let history = std::fs::read_to_string(dir.path().join("alerts.jsonl")).unwrap();
     let unrouted: Vec<Value> = history.lines().map(|l| serde_json::from_str::<Value>(l).unwrap()).filter(|a| a["unrouted"] == json!(true)).collect();
     assert_eq!(unrouted.len(), 1, "{history}");

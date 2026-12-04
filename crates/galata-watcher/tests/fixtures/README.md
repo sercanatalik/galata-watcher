@@ -22,8 +22,8 @@ fills that shared a hash sharing one.
 Made 2026-11-28 by putting recorded venue answers through galata-datawatch's
 own adapters (branch `markets-prices`), so each line is an envelope as
 galata-markets streams it. Hyperliquid's are this folder's recordings above,
-for the account `main`; Derive's are galata-datawatch's recorded
-`derive_xyz/ledger` answers, for the subaccount `owner_s3`.
+for the account `acct`; Derive's are galata-datawatch's recorded
+`derive_xyz/ledger` answers, for the subaccount `purse_s3`.
 
 | File | What it holds |
 |---|---|

@@ -613,10 +613,10 @@ mod tests {
 
     #[test]
     fn a_fill_envelope_reads_in_the_projections_columns() {
-        let e = json!({"address":{"Account":{"venue":"hyperliquid","account":"main"}},"seq":0,"at_micros":1_000_000,"recv_micros":2_000_000,
+        let e = json!({"address":{"Account":{"venue":"hyperliquid","account":"acct"}},"seq":0,"at_micros":1_000_000,"recv_micros":2_000_000,
             "event":{"Fill":{"dex":"xyz","market":"NVDA","side":"ask","price":"61240","size":"0.5","order_id":"77","trade_id":"9"}}});
         let ev = envelope_rows(5, &e).unwrap();
-        assert_eq!((ev.id, ev.kind.as_str(), ev.account.path()), (5, "fills", "hyperliquid/main".into()));
+        assert_eq!((ev.id, ev.kind.as_str(), ev.account.path()), (5, "fills", "hyperliquid/acct".into()));
         let r = &ev.rows[0];
         assert_eq!(market(r), "xyz:NVDA");
         assert_eq!(dec(r, "price"), Some("61240".parse().unwrap()));
@@ -626,7 +626,7 @@ mod tests {
 
     #[test]
     fn a_state_set_is_its_rows_and_an_empty_one_is_none() {
-        let e = json!({"address":{"Account":{"venue":"derive-xyz","account":"owner_s3"}},"at_micros":null,"recv_micros":7,
+        let e = json!({"address":{"Account":{"venue":"derive-xyz","account":"purse_s3"}},"at_micros":null,"recv_micros":7,
             "event":{"StateSet":{"kind":"margin_state","rows":[{"MarginState":{"value":"10000","maintenance_margin":"1200","under_liquidation":false}}]}}});
         let ev = envelope_rows(1, &e).unwrap();
         assert_eq!(ev.kind, "margin_state");
@@ -641,7 +641,7 @@ mod tests {
     fn a_market_envelope_or_an_unknown_event_is_not_an_account_event() {
         let market = json!({"address":{"Venue":{"venue":"hyperliquid","ticker":"BTC"}},"recv_micros":1,"event":{"Quote":{}}});
         assert!(envelope_rows(1, &market).is_none());
-        let other = json!({"address":{"Account":{"venue":"hyperliquid","account":"main"}},"recv_micros":1,"event":{"EventsReach":{}}});
+        let other = json!({"address":{"Account":{"venue":"hyperliquid","account":"acct"}},"recv_micros":1,"event":{"EventsReach":{}}});
         assert!(envelope_rows(1, &other).is_none());
     }
 

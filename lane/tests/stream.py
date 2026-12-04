@@ -21,7 +21,7 @@ here=$(dirname "$0")
 env > "$here/stream.env"
 printf '%s\\n' "$*" > "$here/stream.argv"
 sent() {{ ls "$here" | grep -c "^galata-notify\\.call\\..*\\.argv$"; }}
-echo "following 1 account(s) after 0: hyperliquid/main" >&2
+echo "following 1 account(s) after 0: hyperliquid/acct" >&2
 printf '%s\\n' '{first}'
 printf '%s\\n' '{{"mark": 1}}'
 read ack; echo "$ack $(sent)" >> "$here/stream.acks"
@@ -36,8 +36,8 @@ exit {code}
 
 def stand_in(tools, code: int, last: str = "stopped") -> None:
     script = tools.bin / "galata-watcher-stream"
-    first = json.dumps({"alert": json.loads(alert_line("sl-hyperliquid-main-7", html="<b>sl</b>"))})
-    second = json.dumps({"alert": json.loads(alert_line("liq-derive-xyz-owner_s3-1", "liquidation"))})
+    first = json.dumps({"alert": json.loads(alert_line("sl-hyperliquid-acct-7", html="<b>sl</b>"))})
+    second = json.dumps({"alert": json.loads(alert_line("liq-derive-xyz-purse_s3-1", "liquidation"))})
     script.write_text(STREAM.format(first=first, second=second, code=code, last=last))
     script.chmod(0o755)
 
@@ -50,7 +50,7 @@ def every_alert_is_sent_as_it_is_printed_and_each_mark_acknowledged_after_it(too
     stand_in(tools, 0)
     assert watch_the_stream() == "2 alert(s); stopped"
     sent = [c for c in tools.calls("galata-notify") if "--alert-id" in c["argv"]]
-    assert [c["argv"][c["argv"].index("--alert-id") + 1] for c in sent] == ["sl-hyperliquid-main-7", "liq-derive-xyz-owner_s3-1"]
+    assert [c["argv"][c["argv"].index("--alert-id") + 1] for c in sent] == ["sl-hyperliquid-acct-7", "liq-derive-xyz-purse_s3-1"]
     assert sent[0]["stdin"] == "<b>sl</b>"
     # Mark 1 came back once the first alert had been sent; mark 2 after both.
     assert acks(tools) == [(1, 1), (2, 2)]

@@ -31,8 +31,8 @@ async fn markets(seen: Arc<Mutex<Vec<String>>>) -> String {
                     return StatusCode::UNAUTHORIZED.into_response();
                 }
                 axum::Json(json!({"accounts": [
-                    {"venue": "derive-xyz", "alias": "owner_s3", "name": "hedge book", "kinds": {"margin_state": 1_700_000_000_000_000_i64}},
-                    {"venue": "hyperliquid", "alias": "main", "kinds": {"fills": 1_700_000_000_000_000_i64, "positions": null}}
+                    {"venue": "derive-xyz", "alias": "purse_s3", "name": "hedge book", "kinds": {"margin_state": 1_700_000_000_000_000_i64}},
+                    {"venue": "hyperliquid", "alias": "acct", "kinds": {"fills": 1_700_000_000_000_000_i64, "positions": null}}
                 ], "stream_reached": true}))
                 .into_response()
             }
@@ -81,7 +81,7 @@ async fn the_accounts_galata_markets_serves_are_listed_by_venue_and_alias() {
         .iter()
         .map(|a| (a["venue"].as_str().unwrap(), a["alias"].as_str().unwrap()))
         .collect();
-    assert_eq!(names, [("derive-xyz", "owner_s3"), ("hyperliquid", "main")]);
+    assert_eq!(names, [("derive-xyz", "purse_s3"), ("hyperliquid", "acct")]);
     assert_eq!(body["stream_reached"], json!(true));
     // Each with the name galata-markets serves (`show-venue-account-labels`).
     assert_eq!(body["accounts"][0]["name"], json!("hedge book"));
@@ -154,16 +154,16 @@ async fn named_accounts_are_checked_against_galata_markets_and_one_it_does_not_s
     let app = || App::new(paths.clone(), TOKEN.into()).with_markets_token(MARKETS_TOKEN.into());
 
     let both = json!({"telegram_chat": "777", "markets_url": url, "accounts": [
-        {"venue": "hyperliquid", "alias": "main"}, {"venue": "derive-xyz", "alias": "owner_s3"}]});
+        {"venue": "hyperliquid", "alias": "acct"}, {"venue": "derive-xyz", "alias": "purse_s3"}]});
     let (status, body) = put(&paths, app(), both).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["accounts"], json!([{"venue": "hyperliquid", "alias": "main"}, {"venue": "derive-xyz", "alias": "owner_s3"}]));
+    assert_eq!(body["accounts"], json!([{"venue": "hyperliquid", "alias": "acct"}, {"venue": "derive-xyz", "alias": "purse_s3"}]));
 
     let saved_before = std::fs::read(paths.config()).unwrap();
-    let unknown = json!({"telegram_chat": "777", "markets_url": url, "accounts": [{"venue": "derive-xyz", "alias": "owner_s9"}]});
+    let unknown = json!({"telegram_chat": "777", "markets_url": url, "accounts": [{"venue": "derive-xyz", "alias": "purse_s9"}]});
     let (status, body) = put(&paths, app(), unknown).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert_eq!(body["problems"], json!(["`accounts[0]`: galata-markets serves the watcher no account derive-xyz owner_s9"]));
+    assert_eq!(body["problems"], json!(["`accounts[0]`: galata-markets serves the watcher no account derive-xyz purse_s9"]));
 
     let by_address = json!({"telegram_chat": "777", "markets_url": url, "accounts": [{"venue": "hyperliquid", "alias": "0x00000000000000000000000000000000000000aa"}]});
     let (status, body) = put(&paths, app(), by_address).await;
@@ -177,11 +177,11 @@ async fn named_accounts_are_checked_against_galata_markets_and_one_it_does_not_s
     assert_eq!(std::fs::read(paths.config()).unwrap(), saved_before, "nothing refused was saved");
 
     // Watching two of them, the listing says which.
-    let one = json!({"telegram_chat": "777", "markets_url": url, "accounts": [{"venue": "hyperliquid", "alias": "main"}]});
+    let one = json!({"telegram_chat": "777", "markets_url": url, "accounts": [{"venue": "hyperliquid", "alias": "acct"}]});
     assert_eq!(put(&paths, app(), one).await.0, StatusCode::OK);
     let (_, listing) = get_accounts(app()).await;
     let watched: Vec<_> = listing["accounts"].as_array().unwrap().iter().map(|a| (a["alias"].as_str().unwrap(), a["watched"].as_bool().unwrap())).collect();
-    assert_eq!(watched, [("owner_s3", false), ("main", true)]);
+    assert_eq!(watched, [("purse_s3", false), ("acct", true)]);
     assert_eq!(listing["watching"], json!("named"));
 }
 

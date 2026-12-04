@@ -309,7 +309,7 @@ pub fn near_text(market: &str, mark: Decimal, liquidation: Decimal, distance_pct
 }
 
 /// A filled take-profit, stop-loss or unclassified fill of one account's
-/// order: `BTC stop-loss filled on main: sold 0.5 at 61,240`.
+/// order: `BTC stop-loss filled on acct: sold 0.5 at 61,240`.
 #[allow(clippy::too_many_arguments)]
 pub fn order_fill_message(kind: Kind, account: &str, market: &str, side: Side, size: Decimal, price: Decimal, late: bool, event_ms: u64) -> Message {
     let (what, icon) = match kind {
@@ -374,7 +374,7 @@ pub fn algo_switch_message(algo: &str, enabled: bool, by: &str) -> Message {
     ])
 }
 
-/// A position of one account liquidated: `SOL long LIQUIDATED on main: 3 at 140`.
+/// A position of one account liquidated: `SOL long LIQUIDATED on acct: 3 at 140`.
 pub fn position_liquidated_message(account: &str, market: &str, long: bool, size: Decimal, price: Decimal, late: bool, event_ms: u64) -> Message {
     Message::new().icon("🚨").line(with_late(
         late,
@@ -411,7 +411,7 @@ pub fn near_position_message(account: &str, market: &str, mark: Decimal, liquida
 }
 
 /// A Derive subaccount whose net maintenance margin is a small share of its
-/// value: `owner_s3 near liquidation: value 10,000, net maintenance margin
+/// value: `purse_s3 near liquidation: value 10,000, net maintenance margin
 /// 1,200, 12% of value`. The one alert that names a value, as
 /// `account-alerts` requires of it.
 pub fn near_subaccount_message(account: &str, value: Decimal, maintenance: Decimal, pct: Decimal) -> Message {

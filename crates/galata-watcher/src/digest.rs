@@ -308,13 +308,13 @@ mod tests {
         rfc3339.parse::<Timestamp>().unwrap().as_millisecond() as u64
     }
 
-    fn main() -> crate::client::AccountRef {
-        crate::client::AccountRef::new("hyperliquid", "main")
+    fn acct() -> crate::client::AccountRef {
+        crate::client::AccountRef::new("hyperliquid", "acct")
     }
 
     fn position(coin: &str, szi: &str, liq: Option<&str>) -> Position {
         Position {
-            account: main(),
+            account: acct(),
             market: coin.into(),
             size: szi.parse().unwrap(),
             mark: Some(Decimal::ONE_HUNDRED),
@@ -326,14 +326,14 @@ mod tests {
     fn trigger(coin: &str, order_type: &str) -> OpenOrder {
         let row = json!({"ticker": coin, "dex": null, "order_type": order_type, "is_trigger": true});
         OpenOrder {
-            account: main(),
+            account: acct(),
             market: coin.into(),
             trigger: Trigger::of(row.as_object().unwrap()),
         }
     }
 
     fn btc_pnl() -> HashMap<String, Decimal> {
-        HashMap::from([("hyperliquid/main/BTC".to_string(), Decimal::new(123456, 2))])
+        HashMap::from([("hyperliquid/acct/BTC".to_string(), Decimal::new(123456, 2))])
     }
 
     #[test]
@@ -367,7 +367,7 @@ mod tests {
             "Daily digest, 2026-11-19\n\
              Open positions:\n\
              Δ 24h SL TP Liq\n\
-             main\n BTC +$100 +$1,235 ✓ ✗ 20%\n ETH -$100 n/a ✗ ✗ 20%\n\
+             acct\n BTC +$100 +$1,235 ✓ ✗ 20%\n ETH -$100 n/a ✗ ✗ 20%\n\
              ⚠️ No stop-loss: ETH\n\
              Armed call levels: 2\n\
              Alerts since the last digest: 3 (1 not delivered)"
@@ -391,7 +391,7 @@ mod tests {
             "🗓 <b>Daily digest, 2026-11-19</b>\n\
              <b>Open positions</b>\n\
              <blockquote><code>         Δ     24h SL TP Liq</code>\n\
-             <code>main</code>\n\
+             <code>acct</code>\n\
              <code> BTC +$100 +$1,235 ✓  ✗  20%</code>\n\
              <code> ETH -$100     n/a ✗  ✗  20%</code></blockquote>\n\
              ⚠️ <b>No stop-loss: ETH</b>\n\
@@ -434,29 +434,29 @@ mod tests {
 
     #[test]
     fn a_labelled_account_heads_its_group_and_names_its_unstopped_positions() {
-        let s3 = crate::client::AccountRef::new("derive-xyz", "owner_s3");
+        let s3 = crate::client::AccountRef::new("derive-xyz", "purse_s3");
         let listed = [crate::client::Listed { venue: s3.venue.clone(), alias: s3.alias.clone(), name: Some("hedge book".into()), kinds: Default::default() }];
         let display = names::Display::from_listing(&listed);
         let eth = Position { account: s3, ..position("ETH-PERP", "2", None) };
         let t = message_named("2026-11-19", &[position("BTC", "1", Some("80")), eth], &btc_pnl(), &[trigger("BTC", "Stop Market")], 0, 0, 0, &HashMap::new(), &display).plain();
         assert!(t.contains("\nhedge book\n ETH +$200 "), "{t}");
-        assert!(t.contains("\nmain\n BTC "), "{t}");
+        assert!(t.contains("\nacct\n BTC "), "{t}");
         assert!(t.contains("No stop-loss: hedge book ETH"), "{t}");
-        assert!(!t.contains("owner_s3"), "{t}");
+        assert!(!t.contains("purse_s3"), "{t}");
     }
 
     #[test]
     fn positions_are_grouped_under_their_accounts() {
         let mut eth = position("ETH-PERP", "2", None);
-        eth.account = crate::client::AccountRef::new("derive-xyz", "owner_s3");
+        eth.account = crate::client::AccountRef::new("derive-xyz", "purse_s3");
         let mut sol = position("SOL", "-3", None);
         sol.account = eth.account.clone();
         let t = text("2026-11-19", &[position("BTC", "1", Some("80")), eth, sol], &btc_pnl(), &[trigger("BTC", "Stop Market")], 0, 0, 0);
         assert!(
-            t.contains("Δ 24h SL TP Liq\nmain\n BTC +$100 +$1,235 ✓ ✗ 20%\nowner_s3\n ETH +$200 n/a ✗ ✗ –\n SOL -$300 n/a ✗ ✗ –\n"),
+            t.contains("Δ 24h SL TP Liq\nacct\n BTC +$100 +$1,235 ✓ ✗ 20%\npurse_s3\n ETH +$200 n/a ✗ ✗ –\n SOL -$300 n/a ✗ ✗ –\n"),
             "each account's positions under its name, a perpetual named by its underlying: {t}"
         );
-        assert!(t.contains("No stop-loss: owner_s3 ETH, owner_s3 SOL"), "named with their accounts on their own line: {t}");
+        assert!(t.contains("No stop-loss: purse_s3 ETH, purse_s3 SOL"), "named with their accounts on their own line: {t}");
     }
 
     #[test]

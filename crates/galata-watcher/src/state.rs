@@ -135,7 +135,7 @@ mod tests {
         s.save(&path).unwrap();
         assert!(!std::fs::read_to_string(&path).unwrap().contains("near_positions"), "absent when none");
         s.near_positions.insert(
-            "hyperliquid/main/ETH".into(),
+            "hyperliquid/acct/ETH".into(),
             NearSent {
                 at_ms: 7,
                 distance_pct: "13.3333".parse().unwrap(),

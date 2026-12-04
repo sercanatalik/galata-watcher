@@ -21,15 +21,15 @@ async fn a_hyperliquid_positions_distance_to_liquidation_is_measured_from_its_ma
     let held: Shared = Arc::new(Mutex::new(Held::default()));
     {
         let mut h = held.lock().unwrap();
-        h.account("hyperliquid", "main");
+        h.account("hyperliquid", "acct");
         // As galata-markets serves them: no mark on the rows.
         h.set_now(
             "hyperliquid",
-            "main",
+            "acct",
             "positions",
             vec![
-                support::row("hyperliquid", "main", NOW, json!({"ticker": "ETH", "size": "1", "mark": null, "liquidation_price": "2600"})),
-                support::row("hyperliquid", "main", NOW, json!({"ticker": "HYPE", "size": "10", "mark": null, "liquidation_price": null})),
+                support::row("hyperliquid", "acct", NOW, json!({"ticker": "ETH", "size": "1", "mark": null, "liquidation_price": "2600"})),
+                support::row("hyperliquid", "acct", NOW, json!({"ticker": "HYPE", "size": "10", "mark": null, "liquidation_price": null})),
             ],
         );
         h.prices.insert("ETH".into(), json!({"price": seen("3000.5", NOW - 1_000), "mark": seen("3000", NOW - 1_000)}));

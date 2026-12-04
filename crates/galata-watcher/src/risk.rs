@@ -594,7 +594,7 @@ mod tests {
         let a = with_section(json!({"strategies": [], "unattributed": null, "diversification_usd": null,
             "strategies_unmeasured": [
                 {"what": "derive-xyz/s1 ETH-20261225-2000-C", "why": "its venue states no delta for it"},
-                {"what": "hyperliquid/main PURR", "why": "no price for its factor PURR"}]}));
+                {"what": "hyperliquid/acct PURR", "why": "no price for its factor PURR"}]}));
         let r = read(Some(&a), NOW);
         let text = with_risk(Message::new(), &r).plain();
         assert!(

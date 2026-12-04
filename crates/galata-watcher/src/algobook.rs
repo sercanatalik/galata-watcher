@@ -301,7 +301,7 @@ mod tests {
 
     fn book(market: &str, size: &str, mark: &str) -> Position {
         Position {
-            account: AccountRef::new("hyperliquid", "main"),
+            account: AccountRef::new("hyperliquid", "acct"),
             market: market.into(),
             size: d(size),
             mark: Some(d(mark)),

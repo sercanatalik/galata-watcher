@@ -187,14 +187,14 @@ mod tests {
         }
     }
 
-    fn main() -> AccountRef {
-        AccountRef::new("hyperliquid", "main")
+    fn acct() -> AccountRef {
+        AccountRef::new("hyperliquid", "acct")
     }
 
     fn position(market: &str, size: &str) -> Position {
         // Worth 100 a unit now.
         Position {
-            account: main(),
+            account: acct(),
             market: market.into(),
             size: size.parse().unwrap(),
             mark: Some(Decimal::ONE_HUNDRED),
@@ -205,7 +205,7 @@ mod tests {
 
     fn fill(market: &str, side: Side, size: &str, price: &str, fee: &str) -> Fill {
         Fill {
-            account: main(),
+            account: acct(),
             market: market.into(),
             side,
             size: size.parse().unwrap(),
@@ -219,7 +219,7 @@ mod tests {
 
     fn funding(market: &str, usdc: &str) -> Funding {
         Funding {
-            account: main(),
+            account: acct(),
             market: market.into(),
             usdc: usdc.parse().unwrap(),
             time_ms: 1,
@@ -268,7 +268,7 @@ mod tests {
 
     fn option(market: &str, amount: &str, delta: &str) -> Position {
         Position {
-            account: AccountRef::new("derive-xyz", "owner_s3"),
+            account: AccountRef::new("derive-xyz", "purse_s3"),
             market: market.into(),
             size: d(amount),
             mark: Some(d("150")),
@@ -303,7 +303,7 @@ mod tests {
     fn a_derive_perpetuals_day_counts_its_funding_when_recorded_and_none_when_not() {
         // 2 ETH-PERP, marked 3,000 a day ago (from the account's own record)
         // and 3,100 now.
-        let owner = AccountRef::new("derive-xyz", "owner_s3");
+        let owner = AccountRef::new("derive-xyz", "purse_s3");
         let p = Position { account: owner.clone(), mark: Some(d("3100")), ..position("ETH-PERP", "2") };
         let paid = Funding { account: owner, market: "ETH-PERP".into(), usdc: d("-1.5"), time_ms: 1 };
         assert_eq!(window_pnl(&p, &[], &[paid], Some(d("3000"))), Some(d("198.5")), "funding recorded: counted");

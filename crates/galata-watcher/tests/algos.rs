@@ -159,7 +159,7 @@ async fn stand_in() -> String {
             "/v1/accounts",
             get(|| async {
                 axum::Json(json!({"accounts": [
-                    {"venue": "hyperliquid", "alias": "main", "paper": false},
+                    {"venue": "hyperliquid", "alias": "acct", "paper": false},
                     {"venue": "paper", "alias": "p1", "paper": true},
                     {"venue": "paper", "alias": "alpha", "paper": true},
                 ]}))
@@ -184,7 +184,7 @@ async fn stand_in() -> String {
 async fn paper_accounts_are_followed_as_algos_alone() {
     let client = Client::new(&stand_in().await, "t");
     let (watched, _) = stream::watched_named(&cfg(), &client).await.unwrap();
-    assert_eq!(watched, [AccountRef::new("hyperliquid", "main")], "no paper account as the owner's");
+    assert_eq!(watched, [AccountRef::new("hyperliquid", "acct")], "no paper account as the owner's");
     let listed = stream::algos(&client).await.unwrap();
     let mut s = StreamState::default();
     s.take_algos(&listed, 0);
