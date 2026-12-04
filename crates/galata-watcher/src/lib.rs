@@ -4,6 +4,7 @@
 
 pub mod alert;
 pub mod algobook;
+pub mod bookview;
 pub mod check;
 pub mod client;
 pub mod config;

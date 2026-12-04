@@ -155,6 +155,10 @@ pub struct OrderSeen {
     /// millisecond.
     #[serde(default)]
     pub stage: u8,
+    /// The algo number its client id carries, on a real account an algo
+    /// trades on (`algo-client-ids`); `None` for anyone else's order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub algo: Option<u16>,
 }
 
 /// `open` before `triggered` before anything final (`filled`, `canceled`…).
@@ -251,8 +255,14 @@ pub struct StreamState {
     pub display: crate::names::Display,
     /// Each algo's paper account (`venue/alias`) and the algo's name, from
     /// the registry (`add-algo-trade-alerts`). Asked again every minute.
+    /// An algo on a real account is not here: that account is shared, and
+    /// its orders are told apart by [`StreamState::algo_numbers`].
     #[serde(skip)]
     pub algos: BTreeMap<String, String>,
+    /// Each real-account algo's number and name: an order whose client id
+    /// carries the number is that algo's trade (`algo-client-ids`).
+    #[serde(skip)]
+    pub algo_numbers: BTreeMap<u16, String>,
     /// Each algo's enabled flag as last read: `None` before the first read
     /// since the watcher started, which announces nothing.
     #[serde(skip)]
@@ -291,9 +301,12 @@ impl StreamState {
                     let (at_ms, stage) = (client::time_ms(row), stage(client::text(row, "status")));
                     let before = self.orders.get(&key).cloned();
                     let trigger = Trigger::of(row).merged(before.as_ref().map(|o| o.trigger));
+                    let algo = client::text(row, "client_id")
+                        .and_then(client::algo_number)
+                        .or_else(|| before.as_ref().and_then(|o| o.algo));
                     let seen = match before {
                         // An older update: only what kind of order it was counts.
-                        Some(newer) if (newer.at_ms, newer.stage) > (at_ms, stage) => OrderSeen { trigger, seen_ms: now_ms, ..newer },
+                        Some(newer) if (newer.at_ms, newer.stage) > (at_ms, stage) => OrderSeen { trigger, seen_ms: now_ms, algo, ..newer },
                         _ => OrderSeen {
                             trigger,
                             size: client::dec(row, "size"),
@@ -301,6 +314,7 @@ impl StreamState {
                             seen_ms: now_ms,
                             at_ms,
                             stage,
+                            algo,
                         },
                     };
                     self.orders.insert(key.clone(), seen);
@@ -328,7 +342,12 @@ impl StreamState {
     /// each algo whose enabled flag changed since the last read. The first
     /// read since the watcher started only records the flags.
     pub fn take_algos(&mut self, listed: &[client::AlgoListed], now_ms: u64) -> Vec<Alert> {
-        self.algos = listed.iter().map(|a| (a.account().path(), a.name.clone())).collect();
+        self.algos = listed.iter().filter(|a| a.on_paper()).map(|a| (a.account().path(), a.name.clone())).collect();
+        self.algo_numbers = listed
+            .iter()
+            .filter(|a| !a.on_paper())
+            .filter_map(|a| a.number.map(|n| (n, a.name.clone())))
+            .collect();
         let now: BTreeMap<String, bool> = listed.iter().map(|a| (a.name.clone(), a.enabled)).collect();
         let mut out = Vec::new();
         if let Some(before) = &self.algo_enabled {
@@ -424,10 +443,14 @@ impl StreamState {
     fn settle(&mut self, key: &str, config: &Config, now_ms: u64, waited: bool) -> Vec<Alert> {
         let Some(held) = self.held.get(key) else { return Vec::new() };
         let quiet = now_ms.saturating_sub(held.last_handled_ms);
-        // An algo's account: every order is its trade, never a risk alert
-        // (`add-algo-trade-alerts`, design D3).
-        if let Some(algo) = self.algos.get(&held.account.path()).cloned() {
-            let order = held.order_id.as_ref().and_then(|id| self.orders.get(&order_key(&held.account, id)));
+        let order = held.order_id.as_ref().and_then(|id| self.orders.get(&order_key(&held.account, id)));
+        // An algo's paper account: every order is its trade, never a risk
+        // alert (`add-algo-trade-alerts`, design D3). On a real account, an
+        // order whose client id carries an algo's number is that algo's.
+        let algo = self.algos.get(&held.account.path()).cloned().or_else(|| {
+            order.and_then(|o| o.algo).and_then(|n| self.algo_numbers.get(&n).cloned())
+        });
+        if let Some(algo) = algo {
             let settled = order.is_some_and(|o| o.accounted_by(held.size)) || (waited && quiet >= COMBINE_MS);
             if !settled {
                 return Vec::new();
