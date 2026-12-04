@@ -98,6 +98,11 @@ pub async fn fetch(client: &Client, now_ms: u64) -> Algos {
     };
     let mut out = AlgoBook::default();
     for algo in listed {
+        // A real account is shared by algos and the owner: its value, fills
+        // and positions are no one algo's, and it is in the book already.
+        if !algo.on_paper() {
+            continue;
+        }
         let account = algo.account();
         let now = match client.now(&account).await {
             Ok(now) => Some(now),

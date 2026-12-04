@@ -81,7 +81,7 @@ impl Listed {
 }
 
 /// One algo as galata-markets' registry states it (`GET /v1/algos`,
-/// `add-algo-trade-alerts`): the paper account it trades on, and whether it is
+/// `add-algo-trade-alerts`): the account it trades on, and whether it is
 /// enabled, and who last changed it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct AlgoListed {
@@ -92,13 +92,44 @@ pub struct AlgoListed {
     pub changed_by: String,
     #[serde(default)]
     pub changed_at: i64,
+    /// The account it trades on, `venue/alias`: a real account such as
+    /// `hyperliquid/<alias>`, shared with other algos and the owner. `None`
+    /// from a registry that predates real accounts: its paper account.
+    #[serde(default)]
+    pub account: Option<String>,
+    /// Its number, which its orders' client ids carry on a real account
+    /// (`algo-client-ids`). `None` from a registry that predates numbers.
+    #[serde(default)]
+    pub number: Option<u16>,
 }
 
 impl AlgoListed {
-    /// Its paper account.
+    /// The account it trades on: the registry's, else its paper account.
     pub fn account(&self) -> AccountRef {
-        AccountRef::new("paper", &self.alias)
+        match self.account.as_deref().and_then(|a| a.split_once('/')) {
+            Some((venue, alias)) if !venue.is_empty() && !alias.is_empty() => AccountRef::new(venue, alias),
+            _ => AccountRef::new("paper", &self.alias),
+        }
     }
+
+    /// Whether it trades on its own paper account, every order its own.
+    pub fn on_paper(&self) -> bool {
+        self.account().venue == "paper"
+    }
+}
+
+/// **The algo number a real order's client id carries** (`algo-client-ids`):
+/// `0x` and 32 hex digits whose first two bytes are `ga`, then the number,
+/// big-endian, never 0. Anything else is no algo's.
+pub fn algo_number(client_id: &str) -> Option<u16> {
+    let hex = client_id.strip_prefix("0x")?;
+    if hex.len() != 32 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    if !hex[0..4].eq_ignore_ascii_case("6761") {
+        return None;
+    }
+    u16::from_str_radix(&hex[4..8], 16).ok().filter(|n| *n != 0)
 }
 
 /// `GET /v1/spot-pairs/{venue}`.

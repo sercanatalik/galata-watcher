@@ -288,7 +288,7 @@ pub fn age(ms: u64, now_ms: u64) -> String {
 }
 
 /// The dex prefix the trades table leaves off a market's name.
-const XYZ: &str = "xyz:";
+pub const XYZ: &str = "xyz:";
 
 /// `d` to `n` significant figures, never rounding its whole part:
 /// `1234.5678` to 4 is `1235`, `0.012345` is `0.01235`.
@@ -448,6 +448,11 @@ pub fn message_full(
         m = m.heading("Open positions ($)").table_fit(rows, &[Align::Left, Align::Right, Align::Right], 1, name_fit);
     }
 
+    with_trades(m, trades, &names)
+}
+
+/// The last trades, as a table headed `Last trades ($)`; nothing where none.
+pub fn with_trades(mut m: Message, trades: &[(String, Trade)], names: &HashMap<String, String>) -> Message {
     if !trades.is_empty() {
         let rows = trades
             .iter()
@@ -617,7 +622,27 @@ pub async fn body(client: &Client, config: &Config, time: &str, now_ms: u64) -> 
     let trades: Vec<(String, Trade)> = trades.into_iter().map(|t| (age(t.time_ms, now_ms), t)).collect();
     // The book's risk across every venue (add-risk-controls): asked once,
     // and an answer that cannot be had is said, never a failed summary.
-    let book_risk = crate::risk::fetch(client, now_ms).await;
+    let risk_answer = client.get_json::<serde_json::Value>("/v1/risk", &[]).await.ok();
+    let book_risk = crate::risk::read(risk_answer.as_ref(), now_ms);
+    // Laid out by the owner's sub-books where galata-risk states them
+    // (`summary-by-book`).
+    let books = crate::bookview::read(risk_answer.as_ref());
+    if !books.is_empty() {
+        let algos = crate::bookview::algo_rows(client, &books).await;
+        return Ok(crate::bookview::message(&crate::bookview::View {
+            time,
+            windows: &all_windows,
+            positions: &positions,
+            pnl: &pnl,
+            trades: &trades,
+            underlying_marks: &underlying_marks,
+            display: &display,
+            spot: &spot,
+            books: &books,
+            algos: &algos,
+            risk: &book_risk,
+        }));
+    }
     // The algos' positions and the net across book and algos
     // (summary-algos-net): unreadable is said, never a failed summary.
     let algos = crate::algobook::fetch(client, now_ms).await;

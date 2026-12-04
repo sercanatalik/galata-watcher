@@ -190,3 +190,45 @@ async fn paper_accounts_are_followed_as_algos_alone() {
     s.take_algos(&listed, 0);
     assert_eq!(s.algos.keys().collect::<Vec<_>>(), ["paper/p1"], "the algo's account, not the hand-traded one");
 }
+
+/// An algo on a real account, shared with the owner and other algos: only the
+/// orders whose client id carries its number are its trades.
+#[test]
+fn on_a_shared_real_account_an_algos_order_is_told_by_its_client_id() {
+    let real = AccountRef::new("hyperliquid", "sub1");
+    let listed: Vec<AlgoListed> = serde_json::from_value(json!([
+        {"name": "a2", "alias": "sub1", "account": "hyperliquid/sub1", "number": 2, "enabled": false},
+        {"name": "a3", "alias": "sub1", "account": "hyperliquid/sub1", "number": 3, "enabled": true},
+    ]))
+    .unwrap();
+    assert_eq!(listed[1].account(), real);
+    let mut s = StreamState::default();
+    assert!(s.take_algos(&listed, 0).is_empty());
+    assert!(s.algos.is_empty(), "a real account is not one algo's");
+    let c = cfg();
+    let mut a3 = update(&real, "9001", "Limit", "2", "0", "filled");
+    a3.insert("client_id".into(), json!("0x6761000300000001000000000000002a"));
+    // The fill comes first and waits for its order's update.
+    let mut out = s.handle(&real, "fills", &[fill(&real, "9001", "t1", "bid", "2", "64", Some("1"))], &c, AT_MS);
+    assert!(out.is_empty(), "{out:?}");
+    out.extend(s.handle(&real, "order_updates", &[a3], &c, AT_MS));
+    let [a] = &out[..] else { panic!("{out:?}") };
+    assert_eq!(a.kind, Kind::AlgoTrade);
+    assert_eq!(a.id, "algo-hyperliquid-sub1-9001");
+    assert_eq!(a.text, "a3 bought 2 HYPE (hyperliquid) at 64\nposition 3 HYPE");
+    // The owner's own order on that account, no algo's mark: nothing.
+    let mut own = update(&real, "9002", "Limit", "1", "0", "filled");
+    own.insert("client_id".into(), json!("0x00000000000000000000000000000001"));
+    let mut out = s.handle(&real, "order_updates", &[own], &c, AT_MS);
+    out.extend(s.handle(&real, "fills", &[fill(&real, "9002", "t2", "bid", "1", "64", None)], &c, AT_MS));
+    out.extend(s.tick(&c, AT_MS + COMBINE_MS));
+    assert!(out.is_empty(), "{out:?}");
+}
+
+#[test]
+fn an_algo_client_id_names_its_number_and_nothing_else_does() {
+    assert_eq!(client::algo_number("0x6761000300000001000000000000002a"), Some(3));
+    assert_eq!(client::algo_number("0x676100006b12a4e5000000000000023a"), None, "0 is no algo's");
+    assert_eq!(client::algo_number("0x00000000000000000000000000000001"), None);
+    assert_eq!(client::algo_number("algo1-r-651"), None);
+}
