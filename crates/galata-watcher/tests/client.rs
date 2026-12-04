@@ -23,7 +23,7 @@ struct Seen {
 }
 
 fn fill(id: u64, tid: &str) -> String {
-    let e = json!({"address":{"Account":{"venue":"hyperliquid","account":"main"}},"seq":0,"at_micros":1_000_000 * id as i64,"recv_micros":1_000_000 * id as i64 + 5,
+    let e = json!({"address":{"Account":{"venue":"hyperliquid","account":"acct"}},"seq":0,"at_micros":1_000_000 * id as i64,"recv_micros":1_000_000 * id as i64 + 5,
         "event":{"Fill":{"dex":null,"market":"BTC","side":"ask","price":"61240","size":"0.5","order_id":"77","trade_id":tid}}});
     format!("id: {id}\ndata: {e}\n\n")
 }
@@ -40,20 +40,20 @@ async fn serve(seen: Arc<Mutex<Seen>>) -> String {
             "/v1/accounts",
             get(|| async {
                 axum::Json(json!({"accounts": [
-                    {"venue": "derive-xyz", "alias": "owner_s3", "kinds": {"margin_state": 5}},
-                    {"venue": "hyperliquid", "alias": "main", "kinds": {"fills": 9, "positions": null}}
+                    {"venue": "derive-xyz", "alias": "purse_s3", "kinds": {"margin_state": 5}},
+                    {"venue": "hyperliquid", "alias": "acct", "kinds": {"fills": 9, "positions": null}}
                 ], "stream_reached": true}))
             }),
         )
         .route(
             "/v1/accounts/{venue}/{alias}/now",
             get(|Path((venue, alias)): Path<(String, String)>| async move {
-                if alias != "main" {
+                if alias != "acct" {
                     return (StatusCode::NOT_FOUND, format!("no account {venue}/{alias} is held\n")).into_response();
                 }
                 axum::Json(json!({"venue": venue, "alias": alias, "stream_reached": true,
                     "kinds": {"positions": {"read_micros": 7, "source": "stream", "position": 3,
-                        "rows": [{"venue": "hyperliquid", "account": "main", "dex": null, "ticker": "ETH", "size": "2", "mark": "3000", "liquidation_price": "2600"}]}},
+                        "rows": [{"venue": "hyperliquid", "account": "acct", "dex": null, "ticker": "ETH", "size": "2", "mark": "3000", "liquidation_price": "2600"}]}},
                     "absent": ["margin"]}))
                 .into_response()
             }),
@@ -108,8 +108,8 @@ async fn serve(seen: Arc<Mutex<Seen>>) -> String {
     format!("http://{addr}")
 }
 
-fn main_account() -> AccountRef {
-    AccountRef::new("hyperliquid", "main")
+fn acct_account() -> AccountRef {
+    AccountRef::new("hyperliquid", "acct")
 }
 
 #[tokio::test]
@@ -120,17 +120,17 @@ async fn the_accounts_now_and_history_answer_with_the_token() {
 
     let listed = c.accounts().await.unwrap();
     let names: Vec<_> = listed.accounts.iter().map(|a| a.account().path()).collect();
-    assert_eq!(names, ["derive-xyz/owner_s3", "hyperliquid/main"]);
+    assert_eq!(names, ["derive-xyz/purse_s3", "hyperliquid/acct"]);
     assert_eq!(listed.accounts[1].kinds["positions"], None);
 
-    let now = c.now(&main_account()).await.unwrap();
+    let now = c.now(&acct_account()).await.unwrap();
     let pos = &now.kinds["positions"].rows[0];
     assert_eq!(client::dec(pos, "liquidation_price"), Some("2600".parse().unwrap()));
     assert_eq!(now.absent, ["margin"]);
     let missing = c.now(&AccountRef::new("hyperliquid", "nobody")).await.unwrap_err();
     assert!(matches!(missing, ClientError::Refused { status: 404, .. }), "{missing}");
 
-    let h = c.history(&main_account(), "fills", 10, 20).await.unwrap();
+    let h = c.history(&acct_account(), "fills", 10, 20).await.unwrap();
     assert_eq!((h.bound_micros, h.position), (Some(100), 42));
     assert_eq!(client::dec(&h.rows[0], "price").unwrap().to_string(), "1.10", "the decimal kept exactly");
     assert_eq!(seen.lock().unwrap().history, ["fills?from=10&to=20"]);
@@ -149,14 +149,14 @@ async fn the_live_stream_resumes_after_its_last_event_on_every_reconnection() {
     let seen = Arc::new(Mutex::new(Seen::default()));
     let base = serve(seen.clone()).await;
     let c = Client::new(&base, TOKEN);
-    let mut live = c.live(&[main_account(), AccountRef::new("derive-xyz", "owner_s3")], &["fills", "order_updates"], None);
+    let mut live = c.live(&[acct_account(), AccountRef::new("derive-xyz", "purse_s3")], &["fills", "order_updates"], None);
 
     let mut tids = Vec::new();
     let mut drops = 0;
     while tids.len() < 4 {
         match live.next().await {
             Ok(ev) => {
-                assert_eq!((ev.kind.as_str(), ev.account.path()), ("fills", "hyperliquid/main".to_string()));
+                assert_eq!((ev.kind.as_str(), ev.account.path()), ("fills", "hyperliquid/acct".to_string()));
                 tids.push((ev.id, client::text(&ev.rows[0], "trade_id").unwrap().to_string()));
             }
             Err(ClientError::Unreachable(_)) => drops += 1,
@@ -172,7 +172,7 @@ async fn the_live_stream_resumes_after_its_last_event_on_every_reconnection() {
     let asked = &seen.lock().unwrap().live;
     let ids: Vec<_> = asked.iter().map(|(id, _)| id.clone()).collect();
     assert_eq!(ids, [None, Some("2".into()), Some("3".into())]);
-    assert!(asked[0].1.contains("accounts=hyperliquid%2Fmain%2Cderive-xyz%2Fowner_s3"), "{}", asked[0].1);
+    assert!(asked[0].1.contains("accounts=hyperliquid%2Facct%2Cderive-xyz%2Fpurse_s3"), "{}", asked[0].1);
     assert!(asked[0].1.contains("kinds=fills%2Corder_updates"), "{}", asked[0].1);
 }
 
@@ -180,7 +180,7 @@ async fn the_live_stream_resumes_after_its_last_event_on_every_reconnection() {
 async fn a_resume_point_the_stream_no_longer_holds_is_aged() {
     let base = serve(Arc::new(Mutex::new(Seen::default()))).await;
     let c = Client::new(&base, TOKEN);
-    let mut live = c.live(&[main_account()], &["fills"], Some(99));
+    let mut live = c.live(&[acct_account()], &["fills"], Some(99));
     match live.next().await {
         Err(ClientError::Aged(why)) => assert!(why.contains("oldest it holds is 200"), "{why}"),
         other => panic!("{other:?}"),
@@ -194,7 +194,7 @@ fn rows_from_history_and_the_stream_read_alike() {
         &serde_json::from_str::<Value>(fill(1, "a").lines().nth(1).unwrap().strip_prefix("data: ").unwrap()).unwrap(),
     )
     .unwrap();
-    let historical = json!({"venue": "hyperliquid", "account": "main", "dex": null, "ticker": "BTC", "at_micros": 1_000_000, "recv_micros": 1_000_005,
+    let historical = json!({"venue": "hyperliquid", "account": "acct", "dex": null, "ticker": "BTC", "at_micros": 1_000_000, "recv_micros": 1_000_005,
         "side": "ask", "price": "61240", "size": "0.5", "order_id": "77", "trade_id": "a"});
     let row = &streamed.rows[0];
     for column in ["venue", "account", "dex", "ticker", "at_micros", "recv_micros", "side", "price", "size", "order_id", "trade_id"] {

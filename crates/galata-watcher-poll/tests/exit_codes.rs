@@ -101,17 +101,17 @@ fn an_unknown_argument_exits_2() {
     assert_eq!(out.status.code(), Some(2), "the venue's address is no longer an argument");
 }
 
-/// galata-markets holding one account, `main`, with no positions and the
+/// galata-markets holding one account, `acct`, with no positions and the
 /// windows its PnL history states.
 async fn markets_for_a_summary() -> (Shared, String) {
     let (held, url) = markets().await;
     {
         let mut h = held.lock().unwrap();
-        h.account("hyperliquid", "main");
-        h.set_now("hyperliquid", "main", "positions", vec![]);
+        h.account("hyperliquid", "acct");
+        h.set_now("hyperliquid", "acct", "positions", vec![]);
         let at = now_ms() - 60_000;
-        let point = |w: &str, pnl: &str| support::row("hyperliquid", "main", at, json!({"window": w, "pnl": pnl, "account_value": "1"}));
-        h.add_history("hyperliquid", "main", "pnl_history", vec![point("day", "1234.6"), point("month", "-4102.2"), point("allTime", "18870")]);
+        let point = |w: &str, pnl: &str| support::row("hyperliquid", "acct", at, json!({"window": w, "pnl": pnl, "account_value": "1"}));
+        h.add_history("hyperliquid", "acct", "pnl_history", vec![point("day", "1234.6"), point("month", "-4102.2"), point("allTime", "18870")]);
     }
     (held, url)
 }
@@ -156,7 +156,7 @@ async fn a_due_summary_prints_one_alert_and_exits_0_then_3() {
     assert!(line["id"].as_str().unwrap().starts_with("pnl-"));
     // One grid, a row per account (`redesign-pnl-summary-message`).
     let text = line["text"].as_str().unwrap();
-    assert!(text.contains("24h 30D All\nmain +$1,235 -$4,102 +$18.9k\n"), "{text}");
+    assert!(text.contains("24h 30D All\nacct +$1,235 -$4,102 +$18.9k\n"), "{text}");
     assert_eq!(poll(&dir, &["--pnl"]), (3, String::new()), "once per slot");
 }
 

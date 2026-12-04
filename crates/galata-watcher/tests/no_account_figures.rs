@@ -41,7 +41,7 @@ fn account_value() -> String {
 }
 
 fn row(fields: serde_json::Value) -> Row {
-    let mut r = json!({"venue": "hyperliquid", "account": "main", "dex": null, "at_micros": 0, "recv_micros": 0});
+    let mut r = json!({"venue": "hyperliquid", "account": "acct", "dex": null, "at_micros": 0, "recv_micros": 0});
     for (k, v) in fields.as_object().unwrap() {
         r[k] = v.clone();
     }
@@ -52,7 +52,7 @@ fn row(fields: serde_json::Value) -> Row {
 fn no_stream_alert_names_the_address_or_the_account_value() {
     let config = config::check(&json!({"telegram_chat": "1"})).unwrap().config;
     let value = account_value();
-    let main = AccountRef::new("hyperliquid", "main");
+    let acct = AccountRef::new("hyperliquid", "acct");
     let types = ["Stop Market", "Take Profit Limit", "Trailing Stop Market", "Limit", "Odd"];
     let markets = ["BTC", "ETH", "NVDA"];
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
@@ -69,13 +69,13 @@ fn no_stream_alert_names_the_address_or_the_account_value() {
                 let update = row(json!({"ticker": markets[rng.below(3) as usize], "order_id": order, "side": "ask",
                     "order_type": types[rng.below(types.len() as u64) as usize], "is_trigger": rng.below(2) == 0,
                     "size": "1", "remaining": "0", "status": "filled", "at_micros": at}));
-                alerts.extend(s.handle(&main, "order_updates", &[update], &config, now));
+                alerts.extend(s.handle(&acct, "order_updates", &[update], &config, now));
             }
             let fill = row(json!({"ticker": markets[rng.below(3) as usize], "dex": if rng.below(3) == 0 { json!("xyz") } else { json!(null) },
                 "order_id": order, "trade_id": format!("{round}-{i}"), "side": if rng.below(2) == 0 { "ask" } else { "bid" },
                 "price": rng.dec(100_000).to_string(), "size": rng.dec(50).to_string(), "direction": "Close Long",
                 "liquidated": rng.below(5) == 0, "at_micros": at}));
-            alerts.extend(s.handle(&main, "fills", &[fill], &config, now));
+            alerts.extend(s.handle(&acct, "fills", &[fill], &config, now));
         }
         let positions: Vec<Row> = (0..3)
             .map(|_| {
@@ -84,7 +84,7 @@ fn no_stream_alert_names_the_address_or_the_account_value() {
                     "liquidation_price": (mark * Decimal::new(90, 2)).to_string()}))
             })
             .collect();
-        alerts.extend(s.handle(&main, "positions", &positions, &config, now));
+        alerts.extend(s.handle(&acct, "positions", &positions, &config, now));
         alerts.extend(s.tick(&config, now + COMBINE_MS));
         alerts.extend(s.tick(&config, now + HOLD_MS));
 
@@ -101,15 +101,15 @@ fn no_stream_alert_names_the_address_or_the_account_value() {
 
 #[test]
 fn a_liquidation_reads_account_market_side_size_and_price() {
-    let m = galata_watcher::alert::position_liquidated_message("main", "BTC", true, "1.6".parse().unwrap(), "62151".parse().unwrap(), false, 0);
-    assert_eq!(m.plain(), "BTC long LIQUIDATED on main: 1.6 at 62,151");
+    let m = galata_watcher::alert::position_liquidated_message("acct", "BTC", true, "1.6".parse().unwrap(), "62151".parse().unwrap(), false, 0);
+    assert_eq!(m.plain(), "BTC long LIQUIDATED on acct: 1.6 at 62,151");
 }
 
 #[test]
 fn no_pnl_summary_names_the_address_or_the_account_value() {
     let text = std::fs::read_to_string(format!("{}/tests/fixtures/clearinghouseState.json", env!("CARGO_MANIFEST_DIR"))).unwrap();
     let state: serde_json::Value = serde_json::from_str(&text).unwrap();
-    let main = AccountRef::new("hyperliquid", "main");
+    let acct = AccountRef::new("hyperliquid", "acct");
     let positions: Vec<Position> = state["assetPositions"]
         .as_array()
         .unwrap()
@@ -118,7 +118,7 @@ fn no_pnl_summary_names_the_address_or_the_account_value() {
             let p = &p["position"];
             let size: Decimal = p["szi"].as_str().unwrap().parse().unwrap();
             let worth: Decimal = p["positionValue"].as_str().unwrap().parse().unwrap();
-            Position { account: main.clone(), market: p["coin"].as_str().unwrap().into(), size, mark: Some(worth / size.abs()), liquidation: None, delta: None }
+            Position { account: acct.clone(), market: p["coin"].as_str().unwrap().into(), size, mark: Some(worth / size.abs()), liquidation: None, delta: None }
         })
         .collect();
     let value: Decimal = state["marginSummary"]["accountValue"].as_str().unwrap().parse().unwrap();
@@ -134,7 +134,7 @@ fn no_pnl_summary_names_the_address_or_the_account_value() {
 
     for _ in 0..300 {
         let windows = vec![(
-            main.clone(),
+            acct.clone(),
             galata_watcher::pnl::Windows {
                 day: maybe_signed(&mut rng, 100_000),
                 month: maybe_signed(&mut rng, 100_000),

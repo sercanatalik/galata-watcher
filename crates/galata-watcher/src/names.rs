@@ -192,40 +192,40 @@ mod tests {
     #[test]
     fn an_account_is_named_by_its_label_and_by_its_alias_without_one() {
         let d = Display::from_listing(&[
-            listed("derive-xyz", "owner_s3", Some("hedge book")),
-            listed("derive-xyz", "owner_s1", Some("  ")),
-            listed("hyperliquid", "main", None),
+            listed("derive-xyz", "purse_s3", Some("hedge book")),
+            listed("derive-xyz", "purse_s1", Some("  ")),
+            listed("hyperliquid", "acct", None),
         ]);
-        assert_eq!(d.of(&AccountRef::new("derive-xyz", "owner_s3")), "hedge book");
-        assert_eq!(d.of(&AccountRef::new("derive-xyz", "owner_s1")), "owner_s1", "a blank label is none");
-        assert_eq!(d.of(&AccountRef::new("hyperliquid", "main")), "main");
-        assert_eq!(d.of(&AccountRef::new("derive-xyz", "owner_s9")), "owner_s9", "not listed: its alias");
-        assert_eq!(Display::default().of(&AccountRef::new("derive-xyz", "owner_s3")), "owner_s3", "no names known");
+        assert_eq!(d.of(&AccountRef::new("derive-xyz", "purse_s3")), "hedge book");
+        assert_eq!(d.of(&AccountRef::new("derive-xyz", "purse_s1")), "purse_s1", "a blank label is none");
+        assert_eq!(d.of(&AccountRef::new("hyperliquid", "acct")), "acct");
+        assert_eq!(d.of(&AccountRef::new("derive-xyz", "purse_s9")), "purse_s9", "not listed: its alias");
+        assert_eq!(Display::default().of(&AccountRef::new("derive-xyz", "purse_s3")), "purse_s3", "no names known");
     }
 
     #[test]
     fn two_accounts_with_one_label_are_each_named_by_alias() {
         let d = Display::from_listing(&[
-            listed("derive-xyz", "owner_s1", Some("main")),
-            listed("derive-xyz", "owner_s3", Some("book")),
-            listed("derive-xyz", "owner_s2", Some("book")),
-            listed("hyperliquid", "main", None),
+            listed("derive-xyz", "purse_s1", Some("acct")),
+            listed("derive-xyz", "purse_s3", Some("book")),
+            listed("derive-xyz", "purse_s2", Some("book")),
+            listed("hyperliquid", "acct", None),
         ]);
-        assert_eq!(d.of(&AccountRef::new("derive-xyz", "owner_s3")), "owner_s3");
-        assert_eq!(d.of(&AccountRef::new("derive-xyz", "owner_s2")), "owner_s2");
-        assert_eq!(d.of(&AccountRef::new("derive-xyz", "owner_s1")), "owner_s1", "another account's alias names neither");
+        assert_eq!(d.of(&AccountRef::new("derive-xyz", "purse_s3")), "purse_s3");
+        assert_eq!(d.of(&AccountRef::new("derive-xyz", "purse_s2")), "purse_s2");
+        assert_eq!(d.of(&AccountRef::new("derive-xyz", "purse_s1")), "purse_s1", "another account's alias names neither");
     }
 
     #[test]
     fn a_listing_without_names_parses_and_names_by_alias() {
         let old: crate::client::Accounts =
-            serde_json::from_str(r#"{"accounts": [{"venue": "derive-xyz", "alias": "owner_s3", "kinds": {}}]}"#).unwrap();
+            serde_json::from_str(r#"{"accounts": [{"venue": "derive-xyz", "alias": "purse_s3", "kinds": {}}]}"#).unwrap();
         assert_eq!(old.accounts[0].name, None);
         let d = Display::from_listing(&old.accounts);
-        assert_eq!(d.of(&AccountRef::new("derive-xyz", "owner_s3")), "owner_s3");
+        assert_eq!(d.of(&AccountRef::new("derive-xyz", "purse_s3")), "purse_s3");
         let new: crate::client::Accounts =
-            serde_json::from_str(r#"{"accounts": [{"venue": "derive-xyz", "alias": "owner_s3", "name": "hedge book", "kinds": {}}]}"#).unwrap();
-        assert_eq!(Display::from_listing(&new.accounts).of(&AccountRef::new("derive-xyz", "owner_s3")), "hedge book");
+            serde_json::from_str(r#"{"accounts": [{"venue": "derive-xyz", "alias": "purse_s3", "name": "hedge book", "kinds": {}}]}"#).unwrap();
+        assert_eq!(Display::from_listing(&new.accounts).of(&AccountRef::new("derive-xyz", "purse_s3")), "hedge book");
     }
 
     #[test]

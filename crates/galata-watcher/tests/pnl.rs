@@ -58,15 +58,15 @@ fn held() -> Shared {
     let held: Shared = Arc::new(Mutex::new(Held::default()));
     {
         let mut h = held.lock().unwrap();
-        h.account("hyperliquid", "main");
-        h.account("derive-xyz", "owner_s3");
+        h.account("hyperliquid", "acct");
+        h.account("derive-xyz", "purse_s3");
         // Recorded points: Hyperliquid's stated windows, Derive's value.
         let points = |rows: Vec<(String, Value)>| rows.into_iter().map(|(_, r)| r).collect::<Vec<_>>();
-        h.add_history("hyperliquid", "main", "pnl_history", points(recorded("stream/hyperliquid_pnl_history.jsonl")));
-        h.add_history("derive-xyz", "owner_s3", "pnl_history", points(derive_values()));
+        h.add_history("hyperliquid", "acct", "pnl_history", points(recorded("stream/hyperliquid_pnl_history.jsonl")));
+        h.add_history("derive-xyz", "purse_s3", "pnl_history", points(derive_values()));
         // The recorded trigger fills, for the last trades.
         let fills: Vec<Value> = recorded("stream/hyperliquid_triggers.jsonl").into_iter().filter(|(k, _)| k == "fills").map(|(_, r)| r).collect();
-        h.add_history("hyperliquid", "main", "fills", fills);
+        h.add_history("hyperliquid", "acct", "fills", fills);
         // The recorded positions, as galata-markets' rows state them: with
         // no mark, which Hyperliquid's account answer does not carry. Each
         // market's mark is served with its prices instead, a second old.
@@ -79,11 +79,11 @@ fn held() -> Shared {
             let mark = (value / size.abs()).to_string();
             let coin = p["coin"].as_str().unwrap().to_string();
             h.prices.insert(coin.clone(), json!({"price": support::seen(&mark, NOW - 1_000), "mark": support::seen(&mark, NOW - 1_000)}));
-            rows.push(support::row("hyperliquid", "main", NOW, json!({"ticker": coin, "size": p["szi"], "mark": null,
+            rows.push(support::row("hyperliquid", "acct", NOW, json!({"ticker": coin, "size": p["szi"], "mark": null,
                 "position_value": p["positionValue"], "liquidation_price": p["liquidationPx"]})));
         }
-        h.set_now("hyperliquid", "main", "positions", rows);
-        h.set_now("derive-xyz", "owner_s3", "position_state", vec![]);
+        h.set_now("hyperliquid", "acct", "positions", rows);
+        h.set_now("derive-xyz", "purse_s3", "position_state", vec![]);
         // BTC's tape a day ago; no other market's.
         let candles: Vec<Value> = serde_json::from_str::<Vec<Value>>(&fixture("candleSnapshot_BTC.json"))
             .unwrap()
@@ -111,7 +111,7 @@ async fn setup(extra: Value) -> (Shared, tempfile::TempDir, Paths, Markets) {
 
 #[tokio::test]
 async fn one_hyperliquid_accounts_summary_is_its_stated_windows_once_per_slot() {
-    let (held, _d, paths, m) = setup(json!({"accounts": [{"venue": "hyperliquid", "alias": "main"}]})).await;
+    let (held, _d, paths, m) = setup(json!({"accounts": [{"venue": "hyperliquid", "alias": "acct"}]})).await;
 
     let outcome = pnl::run(&m, &paths, NOW).await.unwrap().expect("the 14:00 slot is due");
     let a = &outcome.alert;
@@ -120,7 +120,7 @@ async fn one_hyperliquid_accounts_summary_is_its_stated_windows_once_per_slot() 
     let lines: Vec<&str> = a.text.lines().collect();
     assert_eq!(
         &lines[..6],
-        ["PnL summary, 14:00", "24h 30D All", "main -$8,027 +$72.5k +$4.4M", "Open positions ($):", "Δ 24h", "main"],
+        ["PnL summary, 14:00", "24h 30D All", "acct -$8,027 +$72.5k +$4.4M", "Open positions ($):", "Δ 24h", "acct"],
         "the recorded windows, as the venue states them"
     );
     // Both are short: their Δ is negative. BTC has a price a day ago on the
@@ -142,7 +142,7 @@ async fn one_hyperliquid_accounts_summary_is_its_stated_windows_once_per_slot() 
     assert!(html.starts_with("📊 <b>PnL summary, 14:00</b>\n<blockquote><code>"), "{html}");
     assert!(!html.contains("<pre>"), "no copy button over the figures: {html}");
     assert_rows_fit(html);
-    assert!(held.lock().unwrap().asked.iter().all(|q| !q.contains("owner_s3")), "a named account only");
+    assert!(held.lock().unwrap().asked.iter().all(|q| !q.contains("purse_s3")), "a named account only");
 
     pnl::commit(&paths, &outcome).unwrap();
     let saved: Vec<Alert> = files::read_lines(&paths.alerts()).unwrap();
@@ -159,7 +159,7 @@ async fn every_watched_account_has_its_windows_and_an_idle_derive_is_left_out() 
 
     // The recorded value history spans fifteen hours: no day or month
     // window, and all time is the newest value less the first.
-    let derive = client::AccountRef::new("derive-xyz", "owner_s3");
+    let derive = client::AccountRef::new("derive-xyz", "purse_s3");
     let w = pnl::windows(&m.client().unwrap(), &derive, NOW).await.unwrap();
     let values: Vec<(i64, Decimal)> = derive_values()
         .iter()
@@ -172,8 +172,8 @@ async fn every_watched_account_has_its_windows_and_an_idle_derive_is_left_out() 
     // With no position and no 24h figure it is idle, and left out.
     let a = pnl::run(&m, &paths, NOW).await.unwrap().expect("due").alert;
     let lines: Vec<&str> = a.text.lines().collect();
-    assert_eq!(&lines[..6], ["PnL summary, 14:00", "24h 30D All", "main -$8,027 +$72.5k +$4.4M", "Open positions ($):", "Δ 24h", "main"], "{}", a.text);
-    assert!(!a.text.contains("owner_s3") && !a.text.contains("Value change"), "{}", a.text);
+    assert_eq!(&lines[..6], ["PnL summary, 14:00", "24h 30D All", "acct -$8,027 +$72.5k +$4.4M", "Open positions ($):", "Δ 24h", "acct"], "{}", a.text);
+    assert!(!a.text.contains("purse_s3") && !a.text.contains("Value change"), "{}", a.text);
     let btc: Vec<&str> = lines[6].split_whitespace().collect();
     assert!(btc[0] == "BTC" && btc[1].starts_with('-') && btc[2].starts_with('-'), "{}", a.text);
     assert_rows_fit(a.html.as_deref().expect("sent as HTML"));
@@ -187,21 +187,21 @@ async fn a_hyperliquid_position_opened_today_is_valued_at_its_markets_mark_and_a
         // Bought 120 CL at 83.05 four hours ago; its row has no mark, and CL's
         // mark is 82.92: 120 × (82.92 − 83.05) = −15.60.
         let four_hours_ago = NOW - 4 * 60 * 60 * 1000;
-        h.add_history("hyperliquid", "main", "fills", vec![support::row("hyperliquid", "main", four_hours_ago, json!({
+        h.add_history("hyperliquid", "acct", "fills", vec![support::row("hyperliquid", "acct", four_hours_ago, json!({
             "dex": "xyz", "ticker": "CL", "side": "bid", "size": "120", "price": "83.05", "fee": "0",
             "order_id": "cl-1", "trade_id": "cl-1-1"}))]);
-        h.now.get_mut("hyperliquid/main").unwrap().get_mut("positions").unwrap().push(support::row("hyperliquid", "main", NOW, json!({
+        h.now.get_mut("hyperliquid/acct").unwrap().get_mut("positions").unwrap().push(support::row("hyperliquid", "acct", NOW, json!({
             "dex": "xyz", "ticker": "CL", "size": "120", "mark": null, "liquidation_price": null})));
         h.prices.insert("CL".into(), json!({"price": support::seen("82.9205", NOW - 1_000), "mark": support::seen("82.92", NOW - 1_000)}));
-        // owner_s3 has held ETH since before the day; no Derive price a day ago.
-        h.set_now("derive-xyz", "owner_s3", "position_state", vec![support::row("derive-xyz", "owner_s3", NOW, json!({
+        // purse_s3 has held ETH since before the day; no Derive price a day ago.
+        h.set_now("derive-xyz", "purse_s3", "position_state", vec![support::row("derive-xyz", "purse_s3", NOW, json!({
             "ticker": "ETH-PERP", "amount": "0.5", "mark_price": "3000"}))]);
     }
     let a = pnl::run(&m, &paths, NOW).await.unwrap().expect("due").alert;
     let cl = a.text.lines().find(|l| l.contains("CL ")).unwrap_or_else(|| panic!("{}", a.text));
     // Δ: 120 × 82.92 = 9,950.40; 24h: −15.60, in whole dollars.
     assert!(cl.ends_with(" +9,950 -16"), "{cl:?} in\n{}", a.text);
-    let eth = a.text.lines().skip_while(|l| *l != "owner_s3").nth(1).unwrap_or_else(|| panic!("{}", a.text));
+    let eth = a.text.lines().skip_while(|l| *l != "purse_s3").nth(1).unwrap_or_else(|| panic!("{}", a.text));
     assert!(eth.starts_with(" ETH") && eth.ends_with("n/a"), "{eth:?} in\n{}", a.text);
 }
 
@@ -213,21 +213,21 @@ async fn a_derive_positions_day_pnl_is_from_its_own_recorded_mark_a_day_ago() {
         // 2 ETH-PERP held since yesterday: marked 3,000 a day ago (recorded
         // five minutes before the day began), 3,100 now: +200.
         let then = NOW - DAY - 5 * 60_000;
-        let record = |ticker: &str, mark: &str| support::row("derive-xyz", "owner_s3", then, json!({"ticker": ticker, "amount": "2", "mark_price": mark}));
+        let record = |ticker: &str, mark: &str| support::row("derive-xyz", "purse_s3", then, json!({"ticker": ticker, "amount": "2", "mark_price": mark}));
         // A later record than the day's start does not count.
-        let late = support::row("derive-xyz", "owner_s3", NOW - DAY + 60_000, json!({"ticker": "ETH-PERP", "amount": "2", "mark_price": "9999"}));
-        h.add_history("derive-xyz", "owner_s3", "position_state", vec![record("ETH-PERP", "3000"), late]);
+        let late = support::row("derive-xyz", "purse_s3", NOW - DAY + 60_000, json!({"ticker": "ETH-PERP", "amount": "2", "mark_price": "9999"}));
+        h.add_history("derive-xyz", "purse_s3", "position_state", vec![record("ETH-PERP", "3000"), late]);
         // A short put and a short call held then too, with no record from
         // then; ETH's Hyperliquid mark is 2,000.
-        h.set_now("derive-xyz", "owner_s3", "position_state", vec![
-            support::row("derive-xyz", "owner_s3", NOW, json!({"ticker": "ETH-PERP", "amount": "2", "mark_price": "3100", "delta": "1"})),
-            support::row("derive-xyz", "owner_s3", NOW, json!({"ticker": "ETH-20270129-1600-P", "amount": "-15", "mark_price": "145", "delta": "-0.4"})),
-            support::row("derive-xyz", "owner_s3", NOW, json!({"ticker": "ETH-20270129-1900-C", "amount": "-20", "mark_price": "70", "delta": "0.3"})),
+        h.set_now("derive-xyz", "purse_s3", "position_state", vec![
+            support::row("derive-xyz", "purse_s3", NOW, json!({"ticker": "ETH-PERP", "amount": "2", "mark_price": "3100", "delta": "1"})),
+            support::row("derive-xyz", "purse_s3", NOW, json!({"ticker": "ETH-20270129-1600-P", "amount": "-15", "mark_price": "145", "delta": "-0.4"})),
+            support::row("derive-xyz", "purse_s3", NOW, json!({"ticker": "ETH-20270129-1900-C", "amount": "-20", "mark_price": "70", "delta": "0.3"})),
         ]);
         h.prices.insert("ETH".into(), json!({"price": support::seen("2000.5", NOW - 1_000), "mark": support::seen("2000", NOW - 1_000)}));
     }
     let a = pnl::run(&m, &paths, NOW).await.unwrap().expect("due").alert;
-    let group: Vec<&str> = a.text.lines().skip_while(|l| *l != "owner_s3").skip(1).take(3).collect();
+    let group: Vec<&str> = a.text.lines().skip_while(|l| *l != "purse_s3").skip(1).take(3).collect();
     // The perpetual: Δ 2 × 3,100; 24h from its own mark a day ago.
     assert_eq!(group[0], " ETH +6,200 +200", "{group:?} in\n{}", a.text);
     // A short put is long delta, a short call short; no record a day ago.
@@ -246,9 +246,9 @@ async fn a_labelled_subaccount_heads_its_rows_by_its_label() {
     let (held, _d, paths, m) = setup(json!({})).await;
     {
         let mut h = held.lock().unwrap();
-        h.names.insert("derive-xyz/owner_s3".into(), "hedge book".into());
-        h.set_now("derive-xyz", "owner_s3", "position_state", vec![
-            support::row("derive-xyz", "owner_s3", NOW, json!({"ticker": "ETH-PERP", "amount": "2", "mark_price": "3100", "delta": "1"})),
+        h.names.insert("derive-xyz/purse_s3".into(), "hedge book".into());
+        h.set_now("derive-xyz", "purse_s3", "position_state", vec![
+            support::row("derive-xyz", "purse_s3", NOW, json!({"ticker": "ETH-PERP", "amount": "2", "mark_price": "3100", "delta": "1"})),
         ]);
     }
     let a = pnl::run(&m, &paths, NOW).await.unwrap().expect("due").alert;
@@ -256,7 +256,7 @@ async fn a_labelled_subaccount_heads_its_rows_by_its_label() {
     assert!(a.text.contains("\nhedge bo… "), "its grid row: {}", a.text);
     assert!(a.text.contains("Value change: hedge book"), "{}", a.text);
     assert!(a.text.contains("\nhedge book\n ETH "), "its positions group: {}", a.text);
-    assert!(!a.text.contains("owner_s3"), "{}", a.text);
+    assert!(!a.text.contains("purse_s3"), "{}", a.text);
 }
 
 /// Every table row of a sent summary fits a phone's line.
@@ -343,12 +343,12 @@ fn with_algo(held: &Shared) -> i64 {
 
 #[tokio::test]
 async fn an_algo_has_its_windows_in_the_grid_and_its_all_reconciled_in_its_table() {
-    let (held, _d, paths, m) = setup(json!({"accounts": [{"venue": "hyperliquid", "alias": "main"}]})).await;
+    let (held, _d, paths, m) = setup(json!({"accounts": [{"venue": "hyperliquid", "alias": "acct"}]})).await;
     let reset = with_algo(&held);
 
     let a = pnl::run(&m, &paths, NOW).await.unwrap().expect("due").alert;
     let lines: Vec<&str> = a.text.lines().collect();
-    assert_eq!(&lines[..5], ["PnL summary, 14:00", "24h 30D All", "main -$8,027 +$72.5k +$4.4M", "a1 +$20 +$20 +$20", "Algos: since last reset."], "{}", a.text);
+    assert_eq!(&lines[..5], ["PnL summary, 14:00", "24h 30D All", "acct -$8,027 +$72.5k +$4.4M", "a1 +$20 +$20 +$20", "Algos: since last reset."], "{}", a.text);
     let at = lines.iter().position(|l| *l == "Algos ($):").expect("an algos table");
     assert_eq!(&lines[at + 1..at + 6], ["Δ All", "a1", " HYPE +700 +33", " BTC -13", " total +700 +20"], "{}", a.text);
     assert!(!a.text.contains("closed / other"), "{}", a.text);
@@ -359,7 +359,7 @@ async fn an_algo_has_its_windows_in_the_grid_and_its_all_reconciled_in_its_table
 
 #[tokio::test]
 async fn an_algos_pnl_now_is_its_live_value_so_a_lagging_point_leaves_no_residual() {
-    let (held, _d, paths, m) = setup(json!({"accounts": [{"venue": "hyperliquid", "alias": "main"}]})).await;
+    let (held, _d, paths, m) = setup(json!({"accounts": [{"venue": "hyperliquid", "alias": "acct"}]})).await;
     with_algo(&held);
     // The newest point lags: it states 17.45 while the positions say 20.45.
     {
@@ -376,7 +376,7 @@ async fn an_algos_pnl_now_is_its_live_value_so_a_lagging_point_leaves_no_residua
 
 #[tokio::test]
 async fn an_algo_whose_history_cannot_be_read_is_n_a_and_the_summary_is_sent() {
-    let (held, _d, paths, m) = setup(json!({"accounts": [{"venue": "hyperliquid", "alias": "main"}]})).await;
+    let (held, _d, paths, m) = setup(json!({"accounts": [{"venue": "hyperliquid", "alias": "acct"}]})).await;
     with_algo(&held);
     held.lock().unwrap().refused.push("/v1/accounts/paper/a1/pnl_history".into());
 
@@ -386,13 +386,13 @@ async fn an_algo_whose_history_cannot_be_read_is_n_a_and_the_summary_is_sent() {
     assert!(a.text.contains(" total +700 n/a"), "{}", a.text);
 }
 
-/// A spot sale on `main`, the newest trade: 200 of `@107` sold at 70.
+/// A spot sale on `acct`, the newest trade: 200 of `@107` sold at 70.
 fn with_spot_sale(held: &Shared) {
-    let mut sale = support::row("hyperliquid", "main", NOW - 60_000, json!({}));
+    let mut sale = support::row("hyperliquid", "acct", NOW - 60_000, json!({}));
     for (k, v) in [("ticker", "@107"), ("side", "ask"), ("size", "200"), ("price", "70"), ("order_id", "9001"), ("trade_id", "9001")] {
         sale[k] = json!(v);
     }
-    held.lock().unwrap().add_history("hyperliquid", "main", "fills", vec![sale]);
+    held.lock().unwrap().add_history("hyperliquid", "acct", "fills", vec![sale]);
 }
 
 fn spot_listing(read_ms: u64) -> Value {
@@ -409,7 +409,7 @@ fn first_trade(text: &str) -> String {
 
 #[tokio::test]
 async fn a_spot_trade_is_named_by_its_pair_and_priced_from_a_fresh_spot_mark() {
-    let (held, _d, paths, m) = setup(json!({"accounts": [{"venue": "hyperliquid", "alias": "main"}]})).await;
+    let (held, _d, paths, m) = setup(json!({"accounts": [{"venue": "hyperliquid", "alias": "acct"}]})).await;
     with_spot_sale(&held);
     held.lock().unwrap().spot_pairs.insert("hyperliquid".into(), spot_listing(NOW - 4 * 60_000));
     let a = pnl::run(&m, &paths, NOW).await.unwrap().expect("due").alert;
@@ -424,7 +424,7 @@ async fn a_spot_trade_is_named_by_its_pair_and_priced_from_a_fresh_spot_mark() {
 
 #[tokio::test]
 async fn a_stale_spot_mark_prices_nothing_and_no_spot_pairs_keep_the_venues_name() {
-    let (held, _d, paths, m) = setup(json!({"accounts": [{"venue": "hyperliquid", "alias": "main"}]})).await;
+    let (held, _d, paths, m) = setup(json!({"accounts": [{"venue": "hyperliquid", "alias": "acct"}]})).await;
     with_spot_sale(&held);
     held.lock().unwrap().spot_pairs.insert("hyperliquid".into(), spot_listing(NOW - 12 * 60_000));
     let a = pnl::run(&m, &paths, NOW).await.unwrap().expect("due").alert;
@@ -432,7 +432,7 @@ async fn a_stale_spot_mark_prices_nothing_and_no_spot_pairs_keep_the_venues_name
     assert!(trade.starts_with("1m HYPE ") && trade.ends_with(" -14.0k @70 n/a"), "{}", a.text);
 
     // A galata-markets with no spot pairs: the venue's name, and still sent.
-    let (held, _d, paths, m) = setup(json!({"accounts": [{"venue": "hyperliquid", "alias": "main"}]})).await;
+    let (held, _d, paths, m) = setup(json!({"accounts": [{"venue": "hyperliquid", "alias": "acct"}]})).await;
     with_spot_sale(&held);
     let a = pnl::run(&m, &paths, NOW).await.unwrap().expect("due").alert;
     assert_eq!(first_trade(&a.text), "1m @107 -14.0k @70 n/a", "{}", a.text);
@@ -440,7 +440,7 @@ async fn a_stale_spot_mark_prices_nothing_and_no_spot_pairs_keep_the_venues_name
 
 #[tokio::test]
 async fn no_spot_market_asks_for_no_spot_pairs() {
-    let (held, _d, paths, m) = setup(json!({"accounts": [{"venue": "hyperliquid", "alias": "main"}]})).await;
+    let (held, _d, paths, m) = setup(json!({"accounts": [{"venue": "hyperliquid", "alias": "acct"}]})).await;
     pnl::run(&m, &paths, NOW).await.unwrap().expect("due");
     assert_eq!(held.lock().unwrap().asked_of("/v1/spot-pairs"), 0);
 }

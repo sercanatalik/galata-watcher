@@ -522,17 +522,17 @@ mod tests {
 
     #[test]
     fn a_position_reads_from_either_venues_row() {
-        let main = AccountRef::new("hyperliquid", "main");
+        let acct = AccountRef::new("hyperliquid", "acct");
         let hl = json!({"ticker": "NVDA", "dex": "xyz", "size": "-2", "mark": "200", "liquidation_price": "230"});
-        let p = Position::of(&main, hl.as_object().unwrap()).unwrap();
+        let p = Position::of(&acct, hl.as_object().unwrap()).unwrap();
         assert_eq!((p.market.as_str(), p.long(), p.value()), ("xyz:NVDA", false, Some(Decimal::from(-400))));
         assert_eq!(p.delta, None, "Hyperliquid states no delta");
         assert_eq!(p.distance_pct(), Some(Decimal::from(15)));
-        let s3 = AccountRef::new(DERIVE, "owner_s3");
+        let s3 = AccountRef::new(DERIVE, "purse_s3");
         let derive = json!({"ticker": "ETH-PERP", "dex": null, "amount": "1.5", "mark_price": "3000", "liquidation_price": null});
         let p = Position::of(&s3, derive.as_object().unwrap()).unwrap();
         assert_eq!((p.market.as_str(), p.value(), p.distance_pct()), ("ETH-PERP", Some(Decimal::from(4500)), None));
-        assert!(Position::of(&main, json!({"ticker": "BTC", "size": "0"}).as_object().unwrap()).is_none());
+        assert!(Position::of(&acct, json!({"ticker": "BTC", "size": "0"}).as_object().unwrap()).is_none());
         let option = json!({"ticker": "ETH-20270129-1600-P", "dex": null, "amount": "-15", "mark_price": "145.7", "delta": "-0.411953"});
         let p = Position::of(&s3, option.as_object().unwrap()).unwrap();
         assert_eq!((p.market.as_str(), p.delta), ("ETH-20270129-1600-P", Some("-0.411953".parse().unwrap())));

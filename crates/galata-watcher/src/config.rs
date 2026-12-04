@@ -614,7 +614,7 @@ mod tests {
 
     pub fn valid() -> Value {
         json!({
-            "accounts": [{"venue": "hyperliquid", "alias": "main"}, {"venue": "derive-xyz", "alias": "owner_s3"}],
+            "accounts": [{"venue": "hyperliquid", "alias": "acct"}, {"venue": "derive-xyz", "alias": "purse_s3"}],
             "telegram_chat": "12345",
             "near_liquidation_pct": "15",
             "digest": {"time": "07:00", "zone": "Europe/Istanbul"},
@@ -633,15 +633,15 @@ mod tests {
         doc["accounts"] = Value::Null;
         assert_eq!(check(&doc).unwrap().config.accounts, None);
 
-        doc["accounts"] = json!([{"venue": "hyperliquid", "alias": "main"}, {"venue": "hyperliquid", "alias": "main"}]);
+        doc["accounts"] = json!([{"venue": "hyperliquid", "alias": "acct"}, {"venue": "hyperliquid", "alias": "acct"}]);
         assert_eq!(check(&doc).unwrap().config.accounts.unwrap().len(), 1, "named twice, watched once");
 
         for (bad, named) in [
             (json!([]), "`accounts`: name at least one"),
-            (json!("main"), "`accounts`: must be a list"),
-            (json!(["main"]), "`accounts[0]`: must be"),
-            (json!([{"venue": "hyperliquid", "alias": "my main"}]), "`accounts[0].alias`: `my main` is not a name"),
-            (json!([{"venue": "hyperliquid", "alias": "main", "address": "x"}]), "`accounts[0].address`: not an account field"),
+            (json!("acct"), "`accounts`: must be a list"),
+            (json!(["acct"]), "`accounts[0]`: must be"),
+            (json!([{"venue": "hyperliquid", "alias": "my acct"}]), "`accounts[0].alias`: `my acct` is not a name"),
+            (json!([{"venue": "hyperliquid", "alias": "acct", "address": "x"}]), "`accounts[0].address`: not an account field"),
         ] {
             doc["accounts"] = bad;
             let problems = check(&doc).unwrap_err();
@@ -675,9 +675,9 @@ mod tests {
 
     #[test]
     fn an_account_galata_markets_does_not_list_is_named() {
-        let listed = [AccountRef::new("hyperliquid", "main")];
-        let named = [AccountRef::new("hyperliquid", "main"), AccountRef::new("derive-xyz", "owner_s9")];
-        assert_eq!(unserved(&named, &listed), ["`accounts[1]`: galata-markets serves the watcher no account derive-xyz owner_s9"]);
+        let listed = [AccountRef::new("hyperliquid", "acct")];
+        let named = [AccountRef::new("hyperliquid", "acct"), AccountRef::new("derive-xyz", "purse_s9")];
+        assert_eq!(unserved(&named, &listed), ["`accounts[1]`: galata-markets serves the watcher no account derive-xyz purse_s9"]);
         assert!(unserved(&named[..1], &listed).is_empty());
     }
 
@@ -744,7 +744,7 @@ mod tests {
     fn a_valid_configuration_is_accepted_with_defaults_filled() {
         let c = check(&valid()).unwrap().config;
         let named = c.accounts.as_deref().unwrap();
-        assert_eq!(named, [AccountRef::new("hyperliquid", "main"), AccountRef::new("derive-xyz", "owner_s3")]);
+        assert_eq!(named, [AccountRef::new("hyperliquid", "acct"), AccountRef::new("derive-xyz", "purse_s3")]);
         assert_eq!(c.network, Network::Mainnet);
         assert!(!c.stop_alerts);
         assert_eq!(c.levels[0].generation, 0);

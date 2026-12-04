@@ -91,7 +91,7 @@ async fn a_market_galata_markets_does_not_serve_is_not_judged() {
 
 #[tokio::test]
 async fn with_no_armed_level_and_no_hyperliquid_account_nothing_is_asked() {
-    let r = setup(json!({"accounts": [{"venue": "derive-xyz", "alias": "owner_s3"}]})).await;
+    let r = setup(json!({"accounts": [{"venue": "derive-xyz", "alias": "purse_s3"}]})).await;
     let out = check::run(&r.markets, &r.paths, DAY + MIN).await.unwrap();
     assert!(out.alerts.is_empty());
     assert!(r.held.lock().unwrap().asked.is_empty());
@@ -100,7 +100,7 @@ async fn with_no_armed_level_and_no_hyperliquid_account_nothing_is_asked() {
 #[tokio::test]
 async fn a_galata_markets_failure_leaves_state_untouched_and_records_health() {
     let mut config = levels();
-    config["accounts"] = json!([{"venue": "hyperliquid", "alias": "main"}]);
+    config["accounts"] = json!([{"venue": "hyperliquid", "alias": "acct"}]);
     let r = setup(config).await;
     state_at(&r.paths, DAY);
     let before = std::fs::read(r.paths.state()).unwrap();
@@ -141,17 +141,17 @@ async fn levels_are_not_judged_over_downtime() {
 
 // ---- Hyperliquid near liquidation (hyperliquid-marks-from-market-prices) --
 
-/// `main` holding ETH (liquidation 2,600), SOL (no liquidation price) and BTC
+/// `acct` holding ETH (liquidation 2,600), SOL (no liquidation price) and BTC
 /// (whose mark is stale), each row without a mark, as galata-markets serves
 /// Hyperliquid's.
 async fn near_setup() -> Run {
-    let r = setup(json!({"accounts": [{"venue": "hyperliquid", "alias": "main"}]})).await;
+    let r = setup(json!({"accounts": [{"venue": "hyperliquid", "alias": "acct"}]})).await;
     {
         let mut h = r.held.lock().unwrap();
         let position = |ticker: &str, size: &str, liquidation: Option<&str>| {
-            support::row("hyperliquid", "main", DAY, json!({"ticker": ticker, "size": size, "mark": null, "liquidation_price": liquidation}))
+            support::row("hyperliquid", "acct", DAY, json!({"ticker": ticker, "size": size, "mark": null, "liquidation_price": liquidation}))
         };
-        h.set_now("hyperliquid", "main", "positions", vec![position("ETH", "2", Some("2600")), position("SOL", "-5", None), position("BTC", "1", Some("59000"))]);
+        h.set_now("hyperliquid", "acct", "positions", vec![position("ETH", "2", Some("2600")), position("SOL", "-5", None), position("BTC", "1", Some("59000"))]);
         h.prices.insert("SOL".into(), json!({"price": seen("140", DAY), "mark": seen("140", DAY)}));
     }
     r
@@ -182,8 +182,8 @@ async fn an_unchanged_position_whose_mark_moves_into_the_zone_is_alerted_against
     let alerts = check_at(&r, t + MIN).await;
     assert_eq!(alerts.len(), 1, "ETH only: SOL has no liquidation price, BTC's mark is stale: {alerts:?}");
     let a = &alerts[0];
-    assert_eq!((a.kind, a.text.as_str()), (Kind::NearLiquidation, "ETH near liquidation on main: mark 3,000, liquidation 2,600, 13.3% away"));
-    assert_eq!((a.price, a.account.as_deref()), (Some("3000".parse().unwrap()), Some("hyperliquid/main")));
+    assert_eq!((a.kind, a.text.as_str()), (Kind::NearLiquidation, "ETH near liquidation on acct: mark 3,000, liquidation 2,600, 13.3% away"));
+    assert_eq!((a.price, a.account.as_deref()), (Some("3000".parse().unwrap()), Some("hyperliquid/acct")));
 
     // Ten minutes on, nearer but not below half the distance: quiet.
     marks(&r, "2950", t + 11 * MIN);
@@ -195,5 +195,5 @@ async fn an_unchanged_position_whose_mark_moves_into_the_zone_is_alerted_against
     assert!(again[0].text.ends_with("3.7% away"), "{}", again[0].text);
 
     let saved = State::load(&r.paths.state()).unwrap();
-    assert_eq!(saved.near_positions.keys().collect::<Vec<_>>(), ["hyperliquid/main/ETH"]);
+    assert_eq!(saved.near_positions.keys().collect::<Vec<_>>(), ["hyperliquid/acct/ETH"]);
 }
