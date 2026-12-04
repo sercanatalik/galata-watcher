@@ -12,10 +12,10 @@ the change (`at_ms`) to when the watcher handled it (`seen_ms`), both as
 
 | Venue, account | What happened | Venue's time (UTC) | Handled (UTC) | Delay |
 |---|---|---|---|---|
-| Hyperliquid `main` | an ordinary limit order placed (`open`) | 09:45:30.920 | 09:45:32.381 | 1.46 s |
-| Hyperliquid `main` | the same order cancelled, nothing filled | 09:46:33.915 | 09:46:35.178 | 1.26 s |
-| Derive `owner_s3` | an order filled at once (its update stated final) | 09:48:06.782 | 09:48:07.224 | 0.44 s |
-| Derive `owner_s3` | that order's fill | 09:48:06.782 | 09:48:07.226 | 0.44 s |
+| Hyperliquid `example` | an ordinary limit order placed (`open`) | 09:45:30.920 | 09:45:32.381 | 1.46 s |
+| Hyperliquid `example` | the same order cancelled, nothing filled | 09:46:33.915 | 09:46:35.178 | 1.26 s |
+| Derive `example_derive_s1` | an order filled at once (its update stated final) | 09:48:06.782 | 09:48:07.224 | 0.44 s |
+| Derive `example_derive_s1` | that order's fill | 09:48:06.782 | 09:48:07.226 | 0.44 s |
 
 - **Every update reached the watcher within 1.5 s**, against the ten seconds
   `account-alerts` allows.

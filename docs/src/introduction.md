@@ -11,10 +11,15 @@ It sends a message when:
   liquidation;
 - a position, or a Derive subaccount's margin, comes within a set distance
   of liquidation;
-- a price crosses a level you set.
+- a price crosses a level you set;
+- a market on the shared watchlist moves 1% (or a step you set) from where
+  it was last pinned;
+- an algo trades on its paper account, or is enabled or disabled;
+- a service of the deployment, or the host it runs on, needs attention.
 
-It also sends a daily digest, a market update every ten minutes and, every quarter of an hour through the day, a PnL
-summary. See [Alerts and summaries](alerts.md) for what each looks like.
+It also sends a daily digest, a market update every ten minutes and, every
+quarter of an hour through the day, a PnL summary. See
+[Alerts and summaries](alerts.md) for what each looks like.
 
 It reads everything from galata-markets
 ([galata-datawatch](https://github.com/sercanatalik/galata-datawatch)): the
@@ -30,12 +35,15 @@ deployment for an always-on NAS is written but not yet verified.
 
 ## Part of Galata
 
-Galata is a Rust trading framework.
+Galata is a Rust framework for algorithmic trading. The watcher reads
+everything from galata-markets, in
+[galata-datawatch](https://github.com/sercanatalik/galata-datawatch), and
 [galata-desk](https://sercanatalik.github.io/galata-desk/), the desktop app,
 connects to this watcher's [API](api.md): it chooses the accounts watched,
 draws the call levels on its charts and edits the levels, stop alerts and
-near-liquidation distance.
-Anything that can make an HTTP request can do the same.
+near-liquidation distance. Anything that can make an HTTP request can do the
+same. Every Galata repository is listed in
+[galata-datawatch's README](https://github.com/sercanatalik/galata-datawatch#the-repositories).
 
 The source is on [GitHub](https://github.com/sercanatalik/galata-watcher),
 under the MIT licence.

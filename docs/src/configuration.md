@@ -15,8 +15,8 @@ one is refused.
 ```json
 {
   "accounts": [
-    { "venue": "hyperliquid", "alias": "main" },
-    { "venue": "derive-xyz", "alias": "owner_s3" }
+    { "venue": "hyperliquid", "alias": "example" },
+    { "venue": "derive-xyz", "alias": "example_derive_s1" }
   ],
   "network": "mainnet",
   "telegram_chat": "123456789",
@@ -94,13 +94,14 @@ Every message has a topic, decided by its kind:
 | `markets` | the market update, move alerts | mute |
 | `book` | the PnL summary, the daily digest | mute |
 | `ops` | the deployment's health, the host's (its three-hourly status and its alerts), "watcher broken" and "recovered" | keep on |
+| `algos` | each algo's trade on its paper account, and an algo enabled or disabled | as you like |
 
 In a private chat with the bot they all arrive together. To give each its
 own thread, which can be muted on its own:
 
 1. Create a Telegram group, turn on **Topics** in its settings, and add the
    bot as a member.
-2. Create four topics: risk, markets, book and ops.
+2. Create the topics: risk, markets, book and ops, and algos if algos trade.
 3. In each topic, copy a message's link. It reads
    `https://t.me/c/<group>/<thread>/<message>`: the middle number is the
    topic's thread id.
@@ -110,7 +111,10 @@ own thread, which can be muted on its own:
    for example `"telegram_topics": {"risk": 2, "markets": 3, "book": 4, "ops": 5}`.
 6. In Telegram on the phone, mute markets and book.
 
-A topic left out of `telegram_topics` goes to the group's General topic.
+A topic left out of `telegram_topics` goes to the group's General topic,
+**except algos**: while it has no thread id, no algo message is sent at all.
+Each is recorded in the alert history as `"unrouted": true`, so algo traffic
+never fills General.
 So does a message to a topic that has been deleted or closed: it is sent
 again to General at once, and its delivery is recorded as having fallen
 back. No message is lost to routing.
