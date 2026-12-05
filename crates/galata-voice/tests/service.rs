@@ -568,19 +568,19 @@ async fn a_clip_is_fetched_by_its_entry_and_a_clip_that_is_gone_is_not_found() {
 // --------------------------------------------------------------- retention
 
 #[tokio::test]
-async fn a_week_old_entry_and_its_clip_are_removed() {
+async fn a_day_old_entry_and_its_clip_are_removed() {
     let v = voice(Mode::Answers, 2).await;
     let dir = tempfile::tempdir().unwrap();
     let s = start_in(dir.path(), &v.url, &[]);
     s.take(&stop_loss("sl-old")).await;
-    s.clock.store(NOW + 3 * DAY, Ordering::SeqCst);
+    s.clock.store(NOW + DAY / 2, Ordering::SeqCst);
     s.take(&stop_loss("sl-mid")).await;
-    // A moment short of seven days: both are kept.
-    s.clock.store(NOW + 7 * DAY - 1, Ordering::SeqCst);
+    // A moment short of a day: both are kept.
+    s.clock.store(NOW + DAY - 1, Ordering::SeqCst);
     assert_eq!(s.get("/feed").await.1["entries"].as_array().unwrap().len(), 2);
     assert_eq!(s.get("/clips/1").await.0, StatusCode::OK);
-    // Seven days on: the first is gone, with its clip.
-    s.clock.store(NOW + 7 * DAY + 1, Ordering::SeqCst);
+    // A day on: the first is gone, with its clip.
+    s.clock.store(NOW + DAY + 1, Ordering::SeqCst);
     let (_, feed) = s.get("/feed").await;
     assert_eq!(feed["entries"].as_array().unwrap().iter().map(|e| e["id"].as_str().unwrap()).collect::<Vec<_>>(), ["sl-mid"]);
     assert_eq!(s.get("/clips/1").await.0, StatusCode::NOT_FOUND);
@@ -589,7 +589,7 @@ async fn a_week_old_entry_and_its_clip_are_removed() {
     // And stays gone after a restart, the numbers going on from the highest.
     drop(s);
     let s = start_in(dir.path(), &v.url, &[]);
-    s.clock.store(NOW + 7 * DAY + 2, Ordering::SeqCst);
+    s.clock.store(NOW + DAY + 2, Ordering::SeqCst);
     assert_eq!(s.app.store().all().len(), 1);
     assert_eq!(s.take(&stop_loss("sl-new")).await.seq, 3);
 }

@@ -48,7 +48,7 @@ use crate::script::Scripter;
 use crate::store::{Draft, Entry, Store};
 
 /// Entries and clips are kept this long.
-pub const KEEP_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+pub const KEEP_MS: u64 = 24 * 60 * 60 * 1000;
 /// The clips together are kept under this size.
 pub const CLIPS_CAP_BYTES: u64 = 500 * 1024 * 1024;
 /// The most entries one read of the feed returns.
