@@ -168,7 +168,7 @@ mod tests {
             for part in ["9.2 percent", "8.9 percent", "8.1 percent", "447.24"] {
                 assert!(s.contains(part), "`{part}` missing: {s}");
             }
-            for other in ["ZZZ", "Alibaba", "Ether", "Google", "euro", "61,240.5", "180.25", "5.5 percent"] {
+            for other in ["ZZZ", "Alibaba", "Ethereum", "Google", "euro", "61,240.5", "180.25", "5.5 percent"] {
                 assert!(!s.contains(other), "`{other}` named: {s}");
             }
         }
@@ -180,7 +180,7 @@ mod tests {
         for name in ["A M D", "Bitcoin", "Nvidia", "ZZZ", "Alibaba"] {
             assert!(s.contains(name), "{name}: {s}");
         }
-        assert!(!s.contains("Ether"), "{s}");
+        assert!(!s.contains("Ethereum"), "{s}");
     }
 
     #[test]
@@ -188,7 +188,7 @@ mod tests {
         let text = update(&["BTC 61,240.5 -0.94 -1.6 +0.4", "ETH 2,901.25 +0.99 -0.1 +1.2"]);
         let p = plan(&text, 3, &words(), &mut Rng::new(1)).unwrap();
         let s = p.by_phrases();
-        assert!(s.contains("one percent") && !s.contains("Bitcoin") && !s.contains("Ether"), "{s}");
+        assert!(s.contains("one percent") && !s.contains("Bitcoin") && !s.contains("Ethereum"), "{s}");
         assert_eq!(p.said, Said::Still);
         assert!(p.facts.is_empty());
     }
@@ -197,7 +197,7 @@ mod tests {
     fn fewer_movers_than_the_setting_names_those() {
         let text = update(&["BTC 61,240.5 -2.50 -2.6 +0.4", "ETH 2,901.25 +1.00 -0.1 +1.2", "GOLD 4,100.5 +0.30 -0.1 +0.4"]);
         let s = said(&text, 5, 1);
-        assert!(s.contains("Bitcoin") && s.contains("Ether") && !s.contains("gold"), "{s}");
+        assert!(s.contains("Bitcoin") && s.contains("Ethereum") && !s.contains("gold"), "{s}");
         assert!(s.contains("2.5 percent") && s.contains("1 percent"), "{s}");
     }
 
@@ -213,7 +213,7 @@ mod tests {
         let p = plan(&text, 3, &words(), &mut Rng::new(1)).unwrap();
         let s = p.by_phrases();
         assert!(s.contains("not available") || s.contains("No twenty-four hour changes"), "{s}");
-        assert!(!s.contains("Bitcoin") && !s.contains("Ether") && !s.contains("ZZZ"), "{s}");
+        assert!(!s.contains("Bitcoin") && !s.contains("Ethereum") && !s.contains("ZZZ"), "{s}");
         assert!(p.facts.is_empty());
         assert_eq!(p.said, Said::Unavailable);
     }
@@ -222,7 +222,7 @@ mod tests {
     fn some_changes_missing_ranks_the_rest() {
         let text = update(&["BTC 61,240.5 n/a n/a n/a", "ETH 2,901.25 -3.10 n/a n/a"]);
         let s = said(&text, 3, 1);
-        assert!(s.contains("Ether") && !s.contains("Bitcoin"), "{s}");
+        assert!(s.contains("Ethereum") && !s.contains("Bitcoin"), "{s}");
     }
 
     #[test]

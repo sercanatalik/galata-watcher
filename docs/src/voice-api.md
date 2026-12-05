@@ -37,7 +37,7 @@ curl -s "$A/feed?after=0&topics=risk,ops" -H "$H"
 # {"entries":[{"seq":1,"id":"sl-1","topic":"risk","kind":"stop_loss",
 #   "time_ms":1700000000000,"taken_ms":1796418021180,
 #   "text":"ETH stop-loss filled on example: sold 0.5 at 2,900",
-#   "script":"Ether stop-loss filled on example, sold 0.5 at 2,900.",
+#   "script":"Ethereum stop-loss filled on example, sold 0.5 at 2,900.",
 #   "wording":{"by":"phrases"},"speak":true,
 #   "clip":{"url":"/clips/1","ms":3200,"bytes":13000}}],"last":1,"more":false}
 
