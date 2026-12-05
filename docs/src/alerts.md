@@ -33,6 +33,8 @@ sent again at once as plain text.
 | A stop-loss fills | 🔴 `ETH stop-loss filled on example: sold 0.5 at 2,900` |
 | A position is liquidated | 🚨 `BTC long LIQUIDATED on example: 0.1 at 52,000` |
 | A Derive subaccount is placed under liquidation | 🚨 `example_derive_s1 UNDER LIQUIDATION: the venue is liquidating the subaccount` |
+| Derive opens a liquidation auction on a subaccount | 🚨 `example_derive_s1 LIQUIDATION OPENED: the venue opened an auction on the subaccount` |
+| A share of a Derive subaccount is taken | 🚨 `example_derive_s1 LIQUIDATED: 10% taken: ETH-PERP, ETH-20261225-4000-C` |
 | A position nears liquidation | ⚠️ `BTC near liquidation on example: mark 54,000, liquidation 52,000, 3.7% away` |
 | A Derive subaccount nears liquidation | ⚠️ `example_derive_s1 near liquidation: value 10,000, net maintenance margin 1,200, 12% of value` |
 | A price crosses a call level | 🔔 `BTC crossed below 58,000: weekly support` |
@@ -49,6 +51,10 @@ sent again at once as plain text.
   or a Derive subaccount's net maintenance margin that small a share of its
   value. Derive liquidates a subaccount, not a position. The Derive alert is
   the one alert that names an account's value.
+- **Each share Derive takes of a subaccount is its own alert**, from the
+  ledger's record of it, naming the share and up to four of the instruments
+  and no cash or value. The record is read every five minutes, so the alert
+  usually says `[late: happened …]` with the venue's time.
 - **A call level** fires once, then waits to be re-armed.
 - **A move alert** re-arms itself: see [Move alerts](#move-alerts).
 

@@ -377,6 +377,7 @@ fn kind_of(variant: &str) -> Option<&'static str> {
         "FundingPayment" => "funding_payments",
         "LedgerUpdate" => "ledger_updates",
         "PnlPoint" => "pnl_history",
+        "Liquidation" => "liquidations",
         _ => return None,
     })
 }

@@ -121,6 +121,7 @@ fn daily(up: bool, day: &str, say: &impl Fn(&str, &mut Rng) -> String, rng: &mut
 ///   its high where it rose), or `moves` where several moved;
 /// - `level`: `cross`, above or below;
 /// - `near_liquidation`: `away`, or `share` for an account as a whole;
+/// - `liquidation` of an account as a whole: `share`, the share of it taken;
 /// - `algo_switch`: `algo`, `state` and `by`.
 pub fn detail(a: &Alert, words: &Words, rng: &mut Rng) -> Vec<(&'static str, String)> {
     let say = |k: &str, rng: &mut Rng| words.phrases.say(k, &[], rng).unwrap_or_default();
@@ -181,6 +182,17 @@ pub fn detail(a: &Alert, words: &Words, rng: &mut Rng) -> Vec<(&'static str, Str
             let mut parts = figures.split(", ");
             let (value, margin, share) = (parts.next()?, parts.next()?.strip_prefix("net maintenance margin ")?, parts.next()?.strip_suffix(" of value")?);
             (parts.next().is_none() && name(head) && figure(value) && figure(margin)).then_some(())?;
+            Some(vec![("share", percent(share)?)])
+        })(),
+        Kind::Liquidation if a.market.is_empty() => (|| {
+            // `[late: happened …] ` comes first on a late one.
+            let line = match text.strip_prefix("[late: ") {
+                Some(rest) => rest.split_once("] ")?.1,
+                None => text,
+            };
+            let (head, taken) = line.split_once(" LIQUIDATED: ")?;
+            let share = taken.split_once(": ").map_or(taken, |(share, _)| share).strip_suffix(" taken")?;
+            name(head).then_some(())?;
             Some(vec![("share", percent(share)?)])
         })(),
         Kind::AlgoSwitch => (|| {
@@ -359,6 +371,17 @@ mod tests {
         all_say(&an(Kind::Liquidation, "", None, None, None, Some("hyperliquid/example")), &["Liquidation on example"]);
         all_say(&an(Kind::Liquidation, "BTC", None, None, None, None), &["Liquidation on Bitcoin"]);
         all_say(&an(Kind::Liquidation, "", None, None, None, None), &["liquidated"]);
+        // A share of an account taken, as the ledger records it: the share is
+        // said, the instruments are not.
+        let mut taken = an(Kind::Liquidation, "", None, None, None, Some("derive-xyz/example"));
+        taken.text = "example LIQUIDATED: 12.5% taken: ETH-PERP, ETH-20261225-4000-C and 3 more".into();
+        all_say(&taken, &["example", "12.5 percent", "taken"]);
+        assert!(every(&taken).iter().all(|said| !said.contains("PERP")));
+        taken.text = "[late: happened 2026-12-04 10:00 UTC] example LIQUIDATED: 10% taken".into();
+        all_say(&taken, &["10 percent"]);
+        // An auction's opening states no share.
+        taken.text = "example LIQUIDATION OPENED: the venue opened an auction on the subaccount".into();
+        all_say(&taken, &["Liquidation on example"]);
     }
 
     #[test]
