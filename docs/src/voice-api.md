@@ -6,7 +6,7 @@ body without it.
 
 | Route | Answers |
 |---|---|
-| `GET /health` | whether messages are taken in, both models' states, today's counts; nothing of any message |
+| `GET /health` | whether messages are taken in, both models' states, the state of publishing, today's counts; nothing of any message |
 | `POST /messages` | `202 {"taken": true}`; the entry is made afterwards, so the watcher never waits for a clip |
 | `GET /feed?after=N&topics=a,b` | the entries numbered above `N`, oldest first, at most 500 |
 | `GET /topics` | the five topics |
