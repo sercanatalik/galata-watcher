@@ -99,7 +99,7 @@ The service renders one clip at a time and words one summary at a time, each
 limit counting from the start of its own turn. It renders a word at start to
 load the voice model, so the first alert after a start still has its clip.
 
-Clips are kept seven days and at most 500 MB, the oldest removed first; an
+Clips are kept 24 hours and at most 500 MB, the oldest removed first; an
 entry outlives its clip. Everything is under `--data`: `entries.jsonl`,
 `clips/`, `settings.json`, `spoken.json`.
 

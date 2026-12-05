@@ -22,7 +22,9 @@ pub const DRAG_USD: f64 = 100.0;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Risk {
     Measured { gross: Option<f64>, var: Option<f64>, stale_min: Option<u64> },
-    Unmeasured { why: String },
+    /// Not measured: for what (an account and a market, or a market), where
+    /// the summary says, and why.
+    Unmeasured { what: Option<String>, why: String },
     Unavailable,
     /// The summary says nothing of risk.
     Absent,
@@ -40,6 +42,9 @@ pub struct Summary {
     pub risk: Risk,
     /// What each warning line concerns.
     pub warnings: Vec<String>,
+    /// The books whose figures the summary notes are changes in value, not
+    /// profit and loss.
+    pub by_value: Vec<String>,
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -64,7 +69,7 @@ pub fn parse(text: &str) -> Result<Summary, Unrecognised> {
     if !heading.starts_with("PnL summary, ") {
         return Err(bad(heading));
     }
-    let mut out = Summary { books: Vec::new(), total: None, positions: Vec::new(), risk: Risk::Absent, warnings: Vec::new() };
+    let mut out = Summary { books: Vec::new(), total: None, positions: Vec::new(), risk: Risk::Absent, warnings: Vec::new(), by_value: Vec::new() };
     let mut section = Section::None;
     let mut seen_pnl = false;
     // A sub-book's name over its positions, until a position follows it.
@@ -103,8 +108,8 @@ pub fn parse(text: &str) -> Result<Summary, Unrecognised> {
         if let Some(rest) = line.strip_prefix("Risk not measured: ") {
             let rest = rest.strip_suffix('.').unwrap_or(rest);
             // `what, why`: what could not be measured, then the reason.
-            let why = rest.split_once(", ").map_or(rest, |(_, why)| why);
-            out.risk = Risk::Unmeasured { why: why.to_string() };
+            let (what, why) = rest.split_once(", ").map_or((None, rest), |(what, why)| (Some(what.to_string()), why));
+            out.risk = Risk::Unmeasured { what, why: why.to_string() };
             section = Section::None;
             continue;
         }
@@ -125,7 +130,12 @@ pub fn parse(text: &str) -> Result<Summary, Unrecognised> {
             section = Section::Trades;
             continue;
         }
-        if line.ends_with(": value change.") || line.ends_with(": 24h/30D realised; All with open.") {
+        if let Some(book) = line.strip_suffix(": value change.") {
+            out.by_value.push(book.to_string());
+            section = Section::None;
+            continue;
+        }
+        if line.ends_with(": 24h/30D realised; All with open.") {
             section = Section::None;
             continue;
         }
@@ -226,8 +236,13 @@ pub fn plan(text: &str, words: &Words, rng: &mut Rng) -> Result<Plan, Unrecognis
         None if s.books.len() == 1 => s.books[0].1,
         None => None,
     };
-    let mut body = vec![say_key("pnl.open", &[], rng)?];
+    // The opening is the rules' own however the rest is worded: it says the
+    // period every figure after it is over.
+    let before = vec![say_key("pnl.open", &[], rng)?];
+    let mut body = Vec::new();
     let mut facts = Vec::new();
+    // Books named whose figure is a change in value.
+    let mut valued_books: Vec<String> = Vec::new();
     let mut said_total = None;
     match total {
         Some(v) => match say::money(v) {
@@ -259,6 +274,9 @@ pub fn plan(text: &str, words: &Words, rng: &mut Rng) -> Result<Plan, Unrecognis
             let slots = [("book", book.clone()), ("dir", dir_word(d, rng)), ("amount", amount.clone().unwrap_or_else(|| negligible(rng)))];
             body.push(say_key("pnl.lead", &slots, rng)?);
             said_lead = Some(name.to_string());
+            if s.by_value.iter().any(|b| b == name) {
+                valued_books.push(book.clone());
+            }
             facts.push(Fact { subject: book, figure: Figure::Move, said: amount.clone(), dir: amount.as_ref().map(|_| d), note: "the book that contributed most to the total" });
             let drag = valued
                 .iter()
@@ -270,6 +288,9 @@ pub fn plan(text: &str, words: &Words, rng: &mut Rng) -> Result<Plan, Unrecognis
                 let amount = say::money(v).unwrap_or_else(|| negligible(rng));
                 let d = Dir::of(v);
                 body.push(say_key("pnl.drag", &[("book", book.clone()), ("dir", dir_word(d, rng)), ("amount", amount.clone())], rng)?);
+                if s.by_value.iter().any(|b| b == name) {
+                    valued_books.push(book.clone());
+                }
                 facts.push(Fact { subject: book, figure: Figure::Move, said: Some(amount), dir: Some(d), note: "a book pulling the other way" });
             }
         }
@@ -294,6 +315,9 @@ pub fn plan(text: &str, words: &Words, rng: &mut Rng) -> Result<Plan, Unrecognis
 
     // Risk, and warnings: the rules' own words however the body is worded.
     let mut after = Vec::new();
+    for book in &valued_books {
+        after.push(say_key("pnl.by_value", &[("book", book.clone())], rng)?);
+    }
     let unsigned = |v: f64, rng: &mut Rng| say::money(v).unwrap_or_else(|| negligible(rng));
     let said_risk = match &s.risk {
         Risk::Measured { gross, var, stale_min } => {
@@ -307,12 +331,18 @@ pub fn plan(text: &str, words: &Words, rng: &mut Rng) -> Result<Plan, Unrecognis
             }
             "measured".to_string()
         }
-        Risk::Unmeasured { why } => {
-            match why.strip_prefix("no price for its factor ") {
-                Some(market) => after.push(say_key("pnl.risk.unmeasured.price", &[("market", words.names.market(market))], rng)?),
-                None => after.push(say_key("pnl.risk.unmeasured", &[("why", why.clone())], rng)?),
-            }
-            format!("unmeasured: {why}")
+        Risk::Unmeasured { what, why } => {
+            // The market it is not measured for: the last word of `what`,
+            // after an account where there is one.
+            let market = what.as_deref().and_then(|w| w.split_whitespace().last()).map(|m| words.names.market(m));
+            let said = match (why.strip_prefix("no price for its factor "), &market) {
+                (Some(factor), _) => say_key("pnl.risk.unmeasured.price", &[("market", words.names.market(factor))], rng)?,
+                (None, Some(market)) if why == "no daily history for this factor" => say_key("pnl.risk.unmeasured.history", &[("market", market.clone())], rng)?,
+                (None, Some(market)) => say_key("pnl.risk.unmeasured.for", &[("market", market.clone()), ("why", why.clone())], rng)?,
+                (None, None) => say_key("pnl.risk.unmeasured", &[("why", why.clone())], rng)?,
+            };
+            after.push(said);
+            format!("unmeasured: {} {why}", what.as_deref().unwrap_or_default())
         }
         Risk::Unavailable => {
             after.push(say_key("pnl.risk.unavailable", &[], rng)?);
@@ -324,7 +354,7 @@ pub fn plan(text: &str, words: &Words, rng: &mut Rng) -> Result<Plan, Unrecognis
         after.push(say_key("pnl.warning", &[("subject", subject.clone())], rng)?);
     }
     Ok(Plan {
-        before: Vec::new(),
+        before,
         body,
         after,
         facts: if total.is_some() { facts } else { Vec::new() },
@@ -382,6 +412,48 @@ algo1: 24h/30D realised; All with open.";
             }
             assert!(!said.contains('{') && !said.contains("  ") && !said.contains("plus") && !said.contains("minus") && !said.contains('+'), "{said}");
         }
+    }
+
+    #[test]
+    fn the_period_is_said_once_at_the_start_however_the_rest_is_worded() {
+        for seed in 0..60 {
+            let plan = plan(FULL, &words(), &mut Rng::new(seed)).unwrap();
+            assert_eq!(plan.before.len(), 1);
+            assert!(plan.before[0].contains("twenty-four hours"), "{}", plan.before[0]);
+            // The model's body follows the same opening.
+            let modelled = plan.with_body("the book is up 3k.");
+            assert!(modelled.starts_with(&plan.before[0]) && modelled.contains(". The book is up 3k."), "{modelled}");
+            let said = plan.by_phrases();
+            assert_eq!(said.matches("twenty-four hours").count(), 1, "{said}");
+            assert!(!said.contains("on the day"), "{said}");
+        }
+    }
+
+    #[test]
+    fn a_book_measured_by_value_is_said_to_be_when_it_is_named() {
+        // Options leads here and is noted as a value change.
+        let text = FULL.replace("Options +500 n/a +1,000", "Options +2,900 n/a +1,000").replace("Main +2,950", "Main +550");
+        all_say(&text, &["ptions book", "change in value"], &[]);
+        // Named, but without the note: nothing is added.
+        all_say(&text.replace("Options: value change.\n", ""), &["ptions book"], &["change in value"]);
+        // Noted, but another book is the one named.
+        all_say(FULL, &["ain book"], &["change in value"]);
+    }
+
+    #[test]
+    fn risk_not_measured_names_the_market_whatever_the_reason() {
+        let unmeasured = |line: &str| {
+            let start = FULL.find("Risk ($) Gross").unwrap();
+            let end = FULL.find("Options ($)").unwrap();
+            format!("{}{line}\n{}", &FULL[..start], &FULL[end..])
+        };
+        all_say(&unmeasured("Risk not measured: SOL, no daily history for this factor."), &["risk", "Solana", "daily history"], &["this factor", "SOL,"]);
+        all_say(&unmeasured("Risk not measured: v/example SOL, no price for its factor SOL."), &["risk", "price for Solana"], &["example"]);
+        all_say(&unmeasured("Risk not measured: SOL, some other reason."), &["risk", "Solana", "some other reason"], &[]);
+        all_say(&unmeasured("Risk not measured: a reason alone."), &["risk", "a reason alone"], &[]);
+        // A change of market is news.
+        let said = |line: &str| plan(&unmeasured(line), &words(), &mut Rng::new(1)).unwrap().said;
+        assert!(said("Risk not measured: SOL, no daily history for this factor.").differs_from(&said("Risk not measured: ETH, no daily history for this factor.")));
     }
 
     #[test]

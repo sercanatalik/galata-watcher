@@ -24,7 +24,9 @@ use crate::alert::{Alert, Kind, amount};
 use crate::check::{self, CheckError};
 use crate::config::Config;
 use crate::files::{self, Paths};
+use crate::daypnl::DAY_MS;
 use crate::markets::{self, Quote};
+use crate::source;
 use crate::message::{Message, bold, code, text};
 
 /// Minutes between runs; the lane's schedule.
@@ -54,12 +56,28 @@ pub struct Move {
     pub from: Decimal,
     /// The price read.
     pub to: Decimal,
+    /// The day's low where it fell, its high where it rose: the tape's
+    /// 24-hour range, never short of the price read. `None` where the tape
+    /// holds no range for the market.
+    pub day: Option<Decimal>,
 }
 
 impl Move {
     /// The move in percent of the pin, signed.
     pub fn pct(&self) -> Decimal {
         (self.to - self.from) / self.from * Decimal::ONE_HUNDRED
+    }
+
+    /// Whether the price read is below the pin.
+    pub fn fell(&self) -> bool {
+        self.to < self.from
+    }
+
+    /// The move with the day's range `(high, low)`: the low kept where it
+    /// fell, the high where it rose.
+    pub fn in_range(mut self, range: Option<(Decimal, Decimal)>) -> Self {
+        self.day = range.map(|(high, low)| if self.fell() { low.min(self.to) } else { high.max(self.to) });
+        self
     }
 }
 
@@ -89,6 +107,7 @@ pub fn judge(config: &Config, watchlist: &[String], held: &Pins, quotes: &HashMa
                     market: market.clone(),
                     from: pin.price,
                     to: last,
+                    day: None,
                 };
                 if m.pct().abs() >= config.move_pct {
                     moves.push(m);
@@ -109,7 +128,8 @@ pub fn pct(d: Decimal) -> String {
 }
 
 /// One line per market, in the watchlist's order:
-/// `ETH up 1.3% to 3,412.5 (pinned 3,368.7)`.
+/// `ETH up 1.3% to 3,412.5 (pinned 3,368.7), daily high 3,420`. A market that
+/// fell gives the day's low; one with no range on the tape gives neither.
 pub fn message(moves: &[Move]) -> Message {
     let up = moves.iter().filter(|m| m.to > m.from).count();
     let icon = match up {
@@ -119,7 +139,7 @@ pub fn message(moves: &[Move]) -> Message {
     };
     moves.iter().fold(Message::new().icon(icon), |msg, m| {
         let pct_ = m.pct();
-        msg.line(vec![
+        let mut spans = vec![
             bold(m.market.clone()),
             text(if pct_.is_sign_negative() { " down " } else { " up " }),
             code(pct(pct_)),
@@ -128,7 +148,12 @@ pub fn message(moves: &[Move]) -> Message {
             text(" (pinned "),
             code(amount(m.from)),
             text(")"),
-        ])
+        ];
+        if let Some(day) = m.day {
+            spans.push(text(if m.fell() { ", daily low " } else { ", daily high " }));
+            spans.push(code(amount(day)));
+        }
+        msg.line(spans)
     })
 }
 
@@ -177,7 +202,14 @@ pub async fn run(galata: &check::Markets, paths: &Paths, now_ms: u64) -> Result<
     } else {
         HashMap::new()
     };
-    let (moves, pins) = judge(&config, &watchlist, &held, &quotes, now_ms);
+    let (judged, pins) = judge(&config, &watchlist, &held, &quotes, now_ms);
+    // The day's range is asked only of a market that moved, and a move is
+    // alerted without it where the tape cannot give one.
+    let mut moves = Vec::with_capacity(judged.len());
+    for m in judged {
+        let range = source::range(&galata.client()?, &m.market, now_ms.saturating_sub(DAY_MS), now_ms).await.unwrap_or(None);
+        moves.push(m.in_range(range));
+    }
     Ok(Outcome {
         alert: (!moves.is_empty()).then(|| alert(&moves, now_ms)),
         changed: pins != held,
@@ -328,8 +360,8 @@ mod tests {
 
     #[test]
     fn the_message_has_an_icon_for_its_direction_and_figures_in_monospace() {
-        let up = Move { market: "ETH".into(), from: d("3368.7"), to: d("3412.5") };
-        let down = Move { market: "BTC".into(), from: d("61000"), to: d("60350") };
+        let up = Move { market: "ETH".into(), from: d("3368.7"), to: d("3412.5"), day: None };
+        let down = Move { market: "BTC".into(), from: d("61000"), to: d("60350"), day: None };
         let html = message(std::slice::from_ref(&up)).html();
         assert_eq!(html, "▲ <b>ETH</b> up <code>1.3%</code> to <code>3,412.5</code> (pinned <code>3,368.7</code>)");
         assert!(message(std::slice::from_ref(&down)).html().starts_with("▼ "));
@@ -342,8 +374,23 @@ mod tests {
     }
 
     #[test]
+    fn a_fall_gives_the_days_low_and_a_rise_its_high() {
+        let range = Some((d("3420"), d("3300")));
+        let up = Move { market: "ETH".into(), from: d("3368.7"), to: d("3412.5"), day: None }.in_range(range);
+        let down = Move { market: "BTC".into(), from: d("61000"), to: d("60350"), day: None }.in_range(Some((d("62000"), d("60210"))));
+        assert_eq!(text_of(&[up.clone(), down]), "ETH up 1.3% to 3,412.5 (pinned 3,368.7), daily high 3,420\nBTC down 1.1% to 60,350 (pinned 61,000), daily low 60,210");
+        assert!(message(&[up]).html().ends_with(", daily high <code>3,420</code>"));
+        // A range short of the price read is stretched to it.
+        let beyond = Move { market: "BTC".into(), from: d("61000"), to: d("60350"), day: None }.in_range(Some((d("62000"), d("60400"))));
+        assert_eq!(beyond.day, Some(d("60350")));
+        // No range on the tape: the line as it was.
+        let none = Move { market: "BTC".into(), from: d("61000"), to: d("60350"), day: None }.in_range(None);
+        assert_eq!(text_of(&[none]), "BTC down 1.1% to 60,350 (pinned 61,000)");
+    }
+
+    #[test]
     fn a_market_name_cannot_break_the_markup() {
-        let m = Move { market: "x<b>:A&B".into(), from: d("1"), to: d("2") };
+        let m = Move { market: "x<b>:A&B".into(), from: d("1"), to: d("2"), day: None };
         assert!(message(&[m]).html().contains("<b>x&lt;b&gt;:A&amp;B</b>"));
     }
 

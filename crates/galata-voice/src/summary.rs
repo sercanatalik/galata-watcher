@@ -97,7 +97,7 @@ impl Plan {
 
     /// The script with the body worded by a model.
     pub fn with_body(&self, body: &str) -> String {
-        join(self.before.iter().chain(std::iter::once(&body.trim().to_string())).chain(&self.after))
+        join(self.before.iter().chain(std::iter::once(&crate::words::capital(body.trim()))).chain(&self.after))
     }
 }
 

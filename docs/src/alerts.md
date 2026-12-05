@@ -36,7 +36,7 @@ sent again at once as plain text.
 | A position nears liquidation | ⚠️ `BTC near liquidation on example: mark 54,000, liquidation 52,000, 3.7% away` |
 | A Derive subaccount nears liquidation | ⚠️ `example_derive_s1 near liquidation: value 10,000, net maintenance margin 1,200, 12% of value` |
 | A price crosses a call level | 🔔 `BTC crossed below 58,000: weekly support` |
-| A watched market moves the step from its pin | ▲ `ETH up 1.3% to 3,412.5 (pinned 3,368.7)` |
+| A watched market moves the step from its pin | ▲ `ETH up 1.3% to 3,412.5 (pinned 3,368.7), daily high 3,420` |
 
 - **Each alert names the account** by its alias: `example`, `example_derive_s1`.
 - **Stop alerts** (take-profit and stop-loss) have one switch for every
@@ -284,9 +284,14 @@ compares it with the price it last pinned for that market:
   rose, ▼ when all fell, ↕ when mixed:
 
 ```text
-↕ BTC down 1.1% to 60,350 (pinned 61,000)
-ETH up 1.3% to 3,412.5 (pinned 3,368.7)
+↕ BTC down 1.1% to 60,350 (pinned 61,000), daily low 60,210
+ETH up 1.3% to 3,412.5 (pinned 3,368.7), daily high 3,420
 ```
+
+A market that fell is followed by its low over the last 24 hours, one that
+rose by its high, from the tape's hour bars. The range is asked only of a
+market that moved; where the tape has none, or cannot be read, the line ends
+at the pin.
 
 Pins survive a restart, so a move made while the watcher was down is sent
 when it is back. A market taken off the watchlist forgets its pin, and so
