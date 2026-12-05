@@ -233,7 +233,7 @@ async fn a_due_market_update_prints_one_alert_and_exits_0_then_3() {
     assert!(line["id"].as_str().unwrap().starts_with("markets-"));
     // The stand-in serves no hour bars, so the 24-hour high and low
     // distances read n/a; the header row carries the %.
-    assert!(line["text"].as_str().unwrap().ends_with("\nBTC 64,798.5 +0.29 n/a n/a"), "{line}");
+    assert!(line["text"].as_str().unwrap().ends_with("\nBTC 64,799 +0.29 n/a n/a"), "{line}");
     assert_eq!(poll(&dir, &["--markets"]), (3, String::new()), "once per slot");
 }
 

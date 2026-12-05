@@ -25,8 +25,8 @@ use crate::daypnl::DAY_MS;
 use crate::source;
 use crate::config::Config;
 use crate::files::{self, Paths};
-use crate::message::{Align, Message, bold};
-use crate::pnl::{Sent, Slot, slot_due};
+use crate::message::{Align, Fit, Message, bold};
+use crate::pnl::{Sent, Slot, WIDTH, slot_due};
 
 /// Minutes between updates.
 pub const EVERY_MIN: i8 = 10;
@@ -122,6 +122,33 @@ pub fn signed(d: Decimal, places: u32) -> String {
     format!("{sign}{:.*}", places as usize, r.abs())
 }
 
+/// A change in percent, kept to five characters: `places` decimals under
+/// ten percent, one fewer from ten, two fewer from a hundred. `-9.80`,
+/// `-13.9`, `+120`.
+pub fn pct(d: Decimal, places: u32) -> String {
+    let size = d.abs().round_dp(places);
+    let fewer = if size >= Decimal::from(100) {
+        2
+    } else if size >= Decimal::from(10) {
+        1
+    } else {
+        0
+    };
+    signed(d, places.saturating_sub(fewer))
+}
+
+/// The last price to five significant figures, and never fewer than its
+/// whole part: `44,732`, `1,405.4`, `1.0853`. A row must fit a phone.
+pub fn last(d: Decimal) -> String {
+    let half_up = rust_decimal::RoundingStrategy::MidpointAwayFromZero;
+    let rounded = if d.abs() >= Decimal::from(10_000) {
+        d.round_dp_with_strategy(0, half_up)
+    } else {
+        d.round_sf_with_strategy(5, half_up).unwrap_or(d)
+    };
+    amount(rounded)
+}
+
 /// Each market's name in the update: `xyz:NVDA` reads `NVDA`, unless
 /// another watched market would then read the same, when both keep their
 /// full names.
@@ -147,10 +174,10 @@ pub fn message(time: &str, markets: &[String], quotes: &HashMap<String, Quote>) 
         let quote = quotes.get(m);
         vec![
             name,
-            quote.map_or_else(na, |q| amount(q.last)),
-            quote.and_then(Quote::change_pct).map_or_else(na, |d| signed(d, 2)),
-            quote.and_then(Quote::high_pct).map_or_else(na, |d| signed(d, 1)),
-            quote.and_then(Quote::low_pct).map_or_else(na, |d| signed(d, 1)),
+            quote.map_or_else(na, |q| last(q.last)),
+            quote.and_then(Quote::change_pct).map_or_else(na, |d| pct(d, 2)),
+            quote.and_then(Quote::high_pct).map_or_else(na, |d| pct(d, 1)),
+            quote.and_then(Quote::low_pct).map_or_else(na, |d| pct(d, 1)),
         ]
     });
     Message::new()
@@ -158,10 +185,12 @@ pub fn message(time: &str, markets: &[String], quotes: &HashMap<String, Quote>) 
         .line(vec![bold(format!("Markets, {time}"))])
         // One space apart, as the PnL summary's: Telegram's quote mark takes
         // the first line's last characters, and the header must still fit.
-        .table_spaced(
+        // A row that would still be too wide has its market's name cut.
+        .table_fit(
             std::iter::once(header).chain(rows).collect(),
             &[Align::Left, Align::Right, Align::Right, Align::Right, Align::Right],
             1,
+            Fit { width: WIDTH, shrink: 0 },
         )
 }
 
@@ -355,16 +384,46 @@ mod tests {
         let m = message("14:15", &markets, &quotes);
         assert_eq!(
             m.plain(),
-            "Markets, 14:15\nlast 24h% H% L%\nNVDA 157.615 -2.33 -2.7 +0.5\nBTC 64,798.5 +0.29 -0.9 +1.4\nGONE n/a n/a n/a n/a\nNEW 1.5 n/a n/a n/a"
+            "Markets, 14:15\nlast 24h% H% L%\nNVDA 157.62 -2.33 -2.7 +0.5\nBTC 64,799 +0.29 -0.9 +1.4\nGONE n/a n/a n/a n/a\nNEW 1.5 n/a n/a n/a"
         );
         assert_eq!(
             m.html(),
             "📈 <b>Markets, 14:15</b>\n\
-             <blockquote><code>         last  24h%   H%   L%</code>\n\
-             <code>NVDA  157.615 -2.33 -2.7 +0.5</code>\n\
-             <code>BTC  64,798.5 +0.29 -0.9 +1.4</code>\n\
-             <code>GONE      n/a   n/a  n/a  n/a</code>\n\
-             <code>NEW       1.5   n/a  n/a  n/a</code></blockquote>"
+             <blockquote><code>       last  24h%   H%   L%</code>\n\
+             <code>NVDA 157.62 -2.33 -2.7 +0.5</code>\n\
+             <code>BTC  64,799 +0.29 -0.9 +1.4</code>\n\
+             <code>GONE    n/a   n/a  n/a  n/a</code>\n\
+             <code>NEW     1.5   n/a  n/a  n/a</code></blockquote>"
         );
+    }
+
+    #[test]
+    fn a_days_rout_still_fits_one_line_a_market() {
+        let markets: Vec<String> = ["BTC", "ETH", "xyz:BRENTOIL", "para:10Y", "xyz:EUR", "xyz:AVERYLONGNAME"].map(String::from).to_vec();
+        let quotes = HashMap::from([
+            ("BTC".to_string(), ranged("44731.5", Some("51934.0"), "52750", "41727")),
+            ("ETH".to_string(), ranged("1405.35", Some("1558.04"), "1597", "1322.1")),
+            ("xyz:BRENTOIL".to_string(), ranged("91.2805", Some("92.342"), "92.58", "89.84")),
+            ("para:10Y".to_string(), ranged("5.0205", Some("5.0686"), "5.0763", "5.0055")),
+            ("xyz:EUR".to_string(), ranged("1.08525", Some("1.08168"), "1.0885", "1.0788")),
+            ("xyz:AVERYLONGNAME".to_string(), ranged("123456.75", Some("50000"), "123456.75", "50000")),
+        ]);
+        let m = message("06:20", &markets, &quotes);
+        assert_eq!(
+            m.html(),
+            "📈 <b>Markets, 06:20</b>\n\
+             <blockquote><code>            last  24h%   H%   L%</code>\n\
+             <code>BTC       44,732 -13.9  -15 +7.2</code>\n\
+             <code>ETH      1,405.4 -9.80  -12 +6.3</code>\n\
+             <code>BRENTOIL  91.281 -1.15 -1.4 +1.6</code>\n\
+             <code>para:10Y  5.0205 -0.95 -1.1 +0.3</code>\n\
+             <code>EUR       1.0853 +0.33 -0.3 +0.6</code>\n\
+             <code>AVERYLO… 123,457  +147 +0.0 +147</code></blockquote>"
+        );
+        for row in m.html().lines().skip(1) {
+            let inner = row.trim_start_matches("<blockquote>").trim_end_matches("</blockquote>");
+            let inner = inner.trim_start_matches("<code>").trim_end_matches("</code>");
+            assert!(inner.chars().count() <= WIDTH, "{inner:?} is wider than {WIDTH}");
+        }
     }
 }
