@@ -13,6 +13,8 @@ fn the_binary_starts_answers_health_and_stops() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_galata-voice"))
         .args(["--data", dir.path().join("data").to_str().unwrap(), "--bind", "127.0.0.1:0"])
         .args(["--token-file", token.to_str().unwrap()])
+        // Never the model servers of a service running on this machine.
+        .args(["--voice-url", "http://127.0.0.1:9", "--model-kinds", "none"])
         .env_clear()
         .stderr(Stdio::piped())
         .spawn()

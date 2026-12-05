@@ -102,6 +102,44 @@ async fn the_first_run_pins_then_a_move_is_alerted_once() {
 }
 
 #[tokio::test]
+async fn a_move_says_the_days_low_where_it_fell_and_high_where_it_rose() {
+    const DAY: u64 = 86_400_000;
+    let venue = Venue::with(&[("BTC", "61000"), ("ETH", "3000"), ("xyz:NVDA", "160")]).await;
+    {
+        let hour = |start: u64, high: &str, low: &str| json!({"start_micros": start * 1_000, "period": "1h", "high": high, "low": low, "close": low});
+        let then = NOW + STEP - DAY;
+        let first = then - then % 3_600_000;
+        let mut h = venue.held.lock().unwrap();
+        // The hour before a day ago is not in the range.
+        h.candles.insert("BTC".into(), vec![hour(first - 3_600_000, "99999", "1"), hour(first, "62000", "60210"), hour(first + 3_600_000, "61500", "60500")]);
+        h.candles.insert("ETH".into(), vec![hour(first, "3055", "2950")]);
+    }
+    let (_dir, paths, m) = venue.data(json!({}));
+    moves::commit(&paths, &moves::run(&m, &paths, NOW).await.unwrap()).unwrap();
+    let before = venue.asked();
+    venue.set(&[("BTC", "60350"), ("ETH", "3040"), ("xyz:NVDA", "162.5")]);
+    let out = moves::run(&m, &paths, NOW + STEP).await.unwrap();
+    assert_eq!(
+        out.alert.unwrap().text,
+        "BTC down 1.1% to 60,350 (pinned 61,000), daily low 60,210\nETH up 1.3% to 3,040 (pinned 3,000), daily high 3,055\nxyz:NVDA up 1.6% to 162.5 (pinned 160)",
+        "NVDA has no range on the tape"
+    );
+    let h = venue.held.lock().unwrap();
+    assert_eq!(h.asked[before..].iter().filter(|a| a.starts_with("/v1/candles")).count(), 3, "a range for each market that moved, and no other");
+}
+
+#[tokio::test]
+async fn a_range_that_cannot_be_read_does_not_lose_the_move() {
+    let venue = Venue::with(&[("BTC", "61000")]).await;
+    let (_dir, paths, m) = venue.data(json!({}));
+    moves::commit(&paths, &moves::run(&m, &paths, NOW).await.unwrap()).unwrap();
+    venue.set(&[("BTC", "62000")]);
+    venue.held.lock().unwrap().refused.push("/v1/candles".into());
+    let out = moves::run(&m, &paths, NOW + STEP).await.unwrap();
+    assert_eq!(out.alert.unwrap().text, "BTC up 1.6% to 62,000 (pinned 61,000)");
+}
+
+#[tokio::test]
 async fn a_failure_before_the_pins_are_saved_alerts_the_move_again() {
     let venue = Venue::with(&[("BTC", "61000"), ("ETH", "3000"), ("xyz:NVDA", "157.63")]).await;
     let (_d, paths, m) = venue.data(json!({}));

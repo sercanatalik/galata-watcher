@@ -82,10 +82,13 @@ fn name(s: &str) -> bool {
     !s.is_empty() && s.len() <= 40 && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ':'))
 }
 
-/// One line of a move alert: `ETH up 1.3% to 3,412.5 (pinned 3,368.7)`, as
-/// its market, whether it rose, its change as said, and its price as written.
-fn moved(line: &str) -> Option<(&str, bool, String, &str)> {
-    let (head, pinned) = line.strip_suffix(')')?.split_once(" (pinned ")?;
+/// One line of a move alert:
+/// `ETH up 1.3% to 3,412.5 (pinned 3,368.7), daily high 3,420`, as its
+/// market, whether it rose, its change as said, its price as written, and
+/// the day's high (its low, where it fell) where the line gives one.
+fn moved(line: &str) -> Option<(&str, bool, String, &str, Option<&str>)> {
+    let (head, tail) = line.split_once(" (pinned ")?;
+    let (pinned, day) = tail.split_once(')')?;
     let mut parts = head.split(' ');
     let (market, dir, change, to, price) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?, parts.next()?);
     if parts.next().is_some() || to != "to" || !name(market) || !figure(price) || !figure(pinned) {
@@ -96,14 +99,26 @@ fn moved(line: &str) -> Option<(&str, bool, String, &str)> {
         "down" => false,
         _ => return None,
     };
-    Some((market, up, percent(change)?, price))
+    // A rise gives the day's high and a fall its low, never the other.
+    let day = match day.strip_prefix(if up { ", daily high " } else { ", daily low " }) {
+        Some(day) if figure(day) => Some(day),
+        None if day.is_empty() => None,
+        _ => return None,
+    };
+    Some((market, up, percent(change)?, price, day))
+}
+
+/// The day's low or high as slots' words: `daily low 60,210`.
+fn daily(up: bool, day: &str, say: &impl Fn(&str, &mut Rng) -> String, rng: &mut Rng) -> String {
+    format!("{} {day}", say(if up { "day.high" } else { "day.low" }, rng))
 }
 
 /// What an alert's one line of text adds to its fields, as slots; empty
 /// unless the line is exactly the layout the watcher writes for that kind and
 /// agrees with the fields.
 ///
-/// - `price_move`: `dir` and `change`, or `moves` where several moved;
+/// - `price_move`: `dir`, `change` and `day` (the day's low where it fell,
+///   its high where it rose), or `moves` where several moved;
 /// - `level`: `cross`, above or below;
 /// - `near_liquidation`: `away`, or `share` for an account as a whole;
 /// - `algo_switch`: `algo`, `state` and `by`.
@@ -113,8 +128,14 @@ pub fn detail(a: &Alert, words: &Words, rng: &mut Rng) -> Vec<(&'static str, Str
     let text = a.text.trim();
     let found = match a.kind {
         Kind::PriceMove if !a.market.is_empty() => (|| {
-            let (market, up, change, to) = moved(text)?;
-            (market == a.market && Some(to) == price.as_deref()).then(|| vec![("dir", say(if up { "move.up" } else { "move.down" }, rng)), ("change", change)])
+            let (market, up, change, to, day) = moved(text)?;
+            (market == a.market && Some(to) == price.as_deref()).then(|| {
+                vec![
+                    ("dir", say(if up { "move.up" } else { "move.down" }, rng)),
+                    ("change", change),
+                    ("day", day.map(|d| daily(up, d, &say, rng)).unwrap_or_default()),
+                ]
+            })
         })(),
         Kind::PriceMove => (|| {
             let lines: Vec<_> = text.lines().map(moved).collect::<Option<_>>()?;
@@ -123,10 +144,17 @@ pub fn detail(a: &Alert, words: &Words, rng: &mut Rng) -> Vec<(&'static str, Str
             }
             let said: Vec<String> = lines
                 .into_iter()
-                .map(|(market, up, change, _)| format!("{} {} {change}", words.names.market(market), say(if up { "move.up" } else { "move.down" }, rng)))
+                .map(|(market, up, change, to, day)| {
+                    let said = format!("{} {} {change} to {to}", words.names.market(market), say(if up { "move.up" } else { "move.down" }, rng));
+                    match day {
+                        Some(d) => format!("{said}, {}", daily(up, d, &say, rng)),
+                        None => said,
+                    }
+                })
                 .collect();
+            // Each market is a clause with commas of its own.
             let (last, rest) = said.split_last()?;
-            Some(vec![("moves", format!("{} and {last}", rest.join(", ")))])
+            Some(vec![("moves", format!("{}; and {last}", rest.join("; ")))])
         })(),
         Kind::Level => (|| {
             let line = text.strip_prefix(a.market.as_str())?.strip_prefix(" crossed ")?;
@@ -365,6 +393,11 @@ mod tests {
         let a = an(Kind::PriceMove, "BTC", None, None, Some("60350"), None);
         all_say(&with(a.clone(), "BTC down 1.1% to 60,350 (pinned 61,000)"), &["Bitcoin", "down 1.1 percent", "60,350"]);
         all_say(&with(a.clone(), "BTC up 1.0% to 60,350 (pinned 59,750)"), &["Bitcoin", "up 1 percent", "60,350"]);
+        // The day's low where it fell, its high where it rose.
+        let fell = with(a.clone(), "BTC down 1.1% to 60,350 (pinned 61,000), daily low 60,210");
+        all_say(&fell, &["Bitcoin is down 1.1 percent to 60,350, daily low 60,210."]);
+        let rose = with(a.clone(), "BTC up 1.0% to 60,350 (pinned 59,750), daily high 60,900");
+        all_say(&rose, &["Bitcoin is up 1 percent to 60,350, daily high 60,900."]);
         for said in every(&with(a.clone(), "BTC down 1.1% to 60,350 (pinned 61,000)")) {
             assert!(!said.contains("61,000"), "{said}");
         }
@@ -376,6 +409,8 @@ mod tests {
             "BTC down 1.1% to 60,350",
             "BTC down lots to 60,350 (pinned 61,000)",
             "BTC down 1.1% to 60,350 (pinned 61,000) and more",
+            "BTC down 1.1% to 60,350 (pinned 61,000), daily high 62,000",
+            "BTC down 1.1% to 60,350 (pinned 61,000), daily low lots",
             "BTC down 1.1% to 60,350 (pinned 61,000)\nETH up 1.3% to 3,412.5 (pinned 3,368.7)",
         ] {
             let a = with(a.clone(), text);
@@ -389,7 +424,11 @@ mod tests {
         let a = an(Kind::PriceMove, "", None, None, None, None);
         all_say(
             &with(a.clone(), "ETH up 1.3% to 3,412.5 (pinned 3,368.7)\nBTC down 1.1% to 60,350 (pinned 61,000)"),
-            &["Ether up 1.3 percent and Bitcoin down 1.1 percent"],
+            &["Ether up 1.3 percent to 3,412.5; and Bitcoin down 1.1 percent to 60,350."],
+        );
+        all_say(
+            &with(a.clone(), "ETH up 1.3% to 3,412.5 (pinned 3,368.7), daily high 3,420\nBTC down 1.1% to 60,350 (pinned 61,000), daily low 60,210"),
+            &["Ether up 1.3 percent to 3,412.5, daily high 3,420; and Bitcoin down 1.1 percent to 60,350, daily low 60,210."],
         );
         let unread = with(a, "ETH up 1.3% to 3,412.5 (pinned 3,368.7)\nsomething else");
         only_fields(&unread);

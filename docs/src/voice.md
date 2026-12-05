@@ -28,9 +28,17 @@ servers listen on loopback.
 | daily digest | positions and accounts, best and worst, positions without a stop-loss, the nearest liquidation, alert counts | the language model, or stored phrases |
 | options digest, and any message the rules cannot read | "… arrived and could not be read out", once | stored phrases |
 
+A PnL summary always opens with the rules' own sentence naming the period
+("P and L over twenty-four hours"), whichever way the rest is worded. The
+model is told the day is over: it says a book is down or up by its figure,
+total first, and a continuing tense ("is falling") is refused. A book the
+summary notes as a value change is said to be one when it is named, and a
+risk note names the market it is about ("no daily history for Solana").
+
 Four alerts keep part of what happened only in their one line of text, and
-that part is read from the line: a price move's direction and size ("Bitcoin
-is down 1.1 percent, now 60,350"), the side of a level, how far a position is
+that part is read from the line: a price move's direction, size and the
+day's low or high ("Bitcoin is down 1.1 percent to 60,350, daily low 60,210"),
+the side of a level, how far a position is
 from liquidation, and which algo was switched, on or off, and by whom. The
 line is used only when it is exactly the layout the watcher writes and agrees
 with the alert's market and price; otherwise the alert is said from its fields

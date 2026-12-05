@@ -38,7 +38,23 @@ pub struct KindWords {
     pub brief: String,
     pub extra: String,
     pub shapes: Vec<String>,
+    /// The verbs suggested for a move; the common ones where the kind names
+    /// none.
+    #[serde(default)]
+    pub verbs: Option<String>,
+    /// How a fall and a rise are marked in the facts: `["DOWN", "UP"]`.
+    #[serde(default)]
+    pub marks: Option<[String; 2]>,
+    /// Words this kind's script may not hold, beyond the common ones.
+    #[serde(default)]
+    pub banned: Vec<String>,
+    /// Whether the first fact's figure must be the first figure said.
+    #[serde(default)]
+    pub lead_first: bool,
 }
+
+/// The verbs suggested where a kind names none.
+const VERBS: &str = "a fall might be off, lower, sliding, shedding, dropping; a rise up, higher, climbing, adding, ahead";
 
 /// What the model is asked, and the words its script is checked against.
 #[derive(Debug, Clone, Deserialize)]
@@ -76,6 +92,11 @@ pub struct Request {
     pub subjects: Vec<String>,
     /// The names said to be flat, which the script must mention.
     pub flat: Vec<String>,
+    /// Words this kind's script may not hold, beyond the common ones.
+    pub banned: Vec<String>,
+    /// The tag that must be said before every other, where the kind asks
+    /// for its first fact first and that fact has a figure.
+    pub first: Option<String>,
     pub seed: u64,
 }
 
@@ -91,6 +112,7 @@ pub fn request(kind: Kind, plan: &Plan, words: &ModelWords, rng: &mut Rng) -> Op
     let shape = rng.pick(&kind_words.shapes)?.clone();
     let seed = rng.draw() >> 34;
 
+    let marks = kind_words.marks.clone().unwrap_or(["FALLING".into(), "RISING".into()]);
     let mut tags: Vec<Tag> = Vec::new();
     let mut subjects: Vec<String> = Vec::new();
     let mut flat = Vec::new();
@@ -109,8 +131,8 @@ pub fn request(kind: Kind, plan: &Plan, words: &ModelWords, rng: &mut Rng) -> Op
                 let tag = format!("[f{}]", tags.len() + 1);
                 tags.push(Tag { tag: tag.clone(), said: said.clone(), subject: fact.subject.clone(), dir: fact.dir });
                 match (figure, fact.dir) {
-                    (Figure::Move, Some(Dir::Down)) => format!("FALLING by {tag}"),
-                    (Figure::Move, _) => format!("RISING by {tag}"),
+                    (Figure::Move, Some(Dir::Down)) => format!("{} by {tag}", marks[0]),
+                    (Figure::Move, _) => format!("{} by {tag}", marks[1]),
                     (Figure::Price, _) => format!("now priced at {tag}"),
                     (Figure::Distance, _) => format!("{tag} percent away from liquidation"),
                 }
@@ -132,11 +154,16 @@ pub fn request(kind: Kind, plan: &Plan, words: &ModelWords, rng: &mut Rng) -> Op
             .replace("{shape}", &shape)
             .replace("{max_words}", &words.max_words.to_string())
             .replace("{extra}", &kind_words.extra)
+            .replace("{verbs}", kind_words.verbs.as_deref().unwrap_or(VERBS))
+            .replace("{falling}", &marks[0])
+            .replace("{rising}", &marks[1])
             .replace("{mood}", plan.mood.unwrap_or("mixed"))
     };
     let system = words.system.iter().map(|l| fill(l)).collect::<Vec<_>>().join("\n");
     let user = format!("{}\n{}", fill(&kind_words.brief), lines.join("\n"));
-    Some(Request { system, user, tags, subjects, flat, seed })
+    // The first fact's own tag, where it has one.
+    let first = (kind_words.lead_first && plan.facts.first().is_some_and(|f| f.said.is_some())).then(|| tags.first().map(|t| t.tag.clone())).flatten();
+    Some(Request { system, user, tags, subjects, flat, banned: kind_words.banned.clone(), first, seed })
 }
 
 /// Lower-case, with every character that is not a letter, a digit or a
@@ -228,6 +255,17 @@ pub fn check(script: &str, request: &Request, words: &ModelWords) -> Result<Stri
     // Nothing of the time of day, a cause or an outlook.
     if let Some(word) = has(&words.banned, &flat_unnamed) {
         return Err(format!("an added claim: `{word}`"));
+    }
+    // Nor a word this kind refuses: a continuing tense for a day's total.
+    if let Some(word) = has(&request.banned, &flat_unnamed) {
+        return Err(format!("a word this kind refuses: `{word}`"));
+    }
+    // The first fact's figure before any other.
+    if let Some(first) = &request.first {
+        let at = script.find(first.as_str());
+        if request.tags.iter().any(|t| t.tag != *first && script.find(&t.tag) < at) {
+            return Err(format!("{first} is not said first"));
+        }
     }
     // A name said to be flat is mentioned.
     let said_names = mentions(&lower, &request.subjects);
@@ -586,5 +624,38 @@ mod tests {
         assert_eq!(check("The book is ahead [f1]. The Ether 3400 call is off [f2].", &r, &w.model).unwrap_err(), "Ether is not mentioned");
         // A strike that is not the name's is a digit of the model's own.
         assert_eq!(check("The book is ahead [f1]. The Ether 3500 call is off [f2], Ether flat.", &r, &w.model).unwrap_err(), "a digit outside a tag");
+    }
+
+    #[test]
+    fn a_pnl_summary_is_a_days_total_said_total_first() {
+        let plan = Plan {
+            before: vec!["P and L over twenty-four hours.".into()],
+            body: vec![],
+            after: vec![],
+            facts: vec![
+                fact("the book", Figure::Move, Some("12k"), Some(Dir::Down), "the whole book's total"),
+                fact("Options", Figure::Move, Some("9k"), Some(Dir::Down), "the book that contributed most to the total"),
+            ],
+            mood: None,
+            said: Said::Always,
+        };
+        let w = words();
+        let r = request(Kind::PnlSummary, &plan, &w.model, &mut Rng::new(1)).unwrap();
+        // The facts mark a loss as down, not as falling, and the model is
+        // told the day is over and the period already said.
+        assert!(r.user.contains("- the book: DOWN by [f1]") && r.user.contains("- Options: DOWN by [f2]"), "{}", r.user);
+        assert!(r.system.contains("must match DOWN or UP") && r.system.contains("has lost") && !r.system.contains('{'), "{}", r.system);
+        assert!(r.user.contains("do not say it"), "{}", r.user);
+        let ok = "the book is down [f1]. Options has lost [f2], the book that contributed most.";
+        let body = check(ok, &r, &w.model).unwrap();
+        // Its first letter is raised where it joins the script.
+        assert_eq!(plan.with_body(&body), "P and L over twenty-four hours. The book is down 12k. Options has lost 9k, the book that contributed most.");
+        // A continuing tense is refused: the day's total is not moving now.
+        assert_eq!(check("The book is falling by [f1]. Options is down [f2].", &r, &w.model).unwrap_err(), "a word this kind refuses: `falling`");
+        assert_eq!(check("The book is down [f1]. Options is slipping, lower by [f2].", &r, &w.model).unwrap_err(), "a word this kind refuses: `slipping`");
+        // The total is said first.
+        assert_eq!(check("Options is down [f2], and the book is lower by [f1].", &r, &w.model).unwrap_err(), "[f1] is not said first");
+        // A market update may still say a market is sliding.
+        assert!(check(GOOD.replace("is lower by", "is sliding").as_str(), &req(), &w.model).is_ok());
     }
 }

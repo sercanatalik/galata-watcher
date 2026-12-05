@@ -192,6 +192,7 @@ fn no_move_alert_names_the_address_or_the_account_value() {
                 market: ["BTC", "ETH", "xyz:NVDA", "SOL", "HYPE"][i as usize].into(),
                 from: rng.dec(100_000),
                 to: rng.dec(100_000),
+                day: Some(rng.dec(100_000)),
             })
             .collect();
         let a = galata_watcher::moves::alert(&moves, 1_795_000_000_000);

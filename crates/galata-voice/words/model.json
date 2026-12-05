@@ -4,7 +4,7 @@
     "Style: {style}. Shape: {shape}.",
     "- Under {max_words} words, natural speech, no lists or markdown.",
     "- Each figure is a tag like [f1]: a move tag stands for a size such as 'eight percent' or 'three k', a price tag for a price. Use every tag exactly once, in the same sentence as the name it is given for, and nearer to that name than to any other name.",
-    "- You choose the verb for each move, and vary it: a fall might be off, lower, sliding, shedding, dropping; a rise up, higher, climbing, adding, ahead. The verb must match FALLING or RISING as given, and sit in the same clause as the tag.",
+    "- You choose the verb for each move, and vary it: {verbs}. The verb must match {falling} or {rising} as given, and sit in the same clause as the tag.",
     "- Where a name is given as FLAT, say it is about flat and give no figure for it.",
     "- {extra}",
     "- State nothing that is not given: no time of day, no reasons, no forecasts, no other names.",
@@ -34,11 +34,14 @@
     },
     "pnl_summary": {
       "what": "profit and loss update on the trading book",
-      "brief": "The book's profit and loss over twenty-four hours:",
-      "extra": "Say 'the book' for the whole book's total, in those words.",
+      "brief": "The book's profit and loss over twenty-four hours. The listener has just been told the period, so do not say it. In this order:",
+      "extra": "Say 'the book' for the whole book's total, in those words, and say it first. These are totals for a day that is over, not prices moving now: say a name is down or up by its figure, or has lost or made it. Where you say what a name is, use the words given in brackets after it, or say nothing of it; invent no label.",
+      "verbs": "a loss might be down, lower by, off, behind by, has lost, gave up; a gain up, higher by, ahead by, has made, has added. Never a continuing form such as falling, slipping, dropping, rising or climbing",
+      "marks": ["DOWN", "UP"],
+      "lead_first": true,
+      "banned": ["falling", "slipping", "sliding", "dropping", "sinking", "tumbling", "declining", "shedding", "losing", "plunging", "slumping", "bleeding", "dumping", "skidding", "giving up", "giving back", "rising", "climbing", "gaining", "adding", "jumping", "rallying", "surging", "lifting", "advancing", "popping", "making", "earning"],
       "shapes": [
-        "open with the total, then what drove it",
-        "open with the book that drove the day, then the total",
+        "the total, then what drove it, each in its own short sentence",
         "one flowing sentence for the total and its driver, a short one for the rest",
         "short punchy sentences, one per name"
       ]
