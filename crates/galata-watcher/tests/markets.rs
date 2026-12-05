@@ -109,6 +109,22 @@ async fn an_update_lists_each_watched_market_once_per_slot() {
 }
 
 #[tokio::test]
+async fn the_markets_are_asked_together_and_listed_in_the_watchlists_order() {
+    let r = setup(json!({})).await;
+    r.held.lock().unwrap().candle_delay_ms = 150;
+
+    let outcome = markets::run(&r.markets, &r.paths, NOW).await.unwrap().expect("the 14:10 slot is due");
+    assert_eq!(
+        outcome.alert.text,
+        "Markets, 14:10\nlast 24h% H% L%\nNVDA 157.63 -2.32 -2.7 +0.5\nBTC 64,799 +0.29 -0.9 +1.4\nDELISTED n/a n/a n/a n/a",
+        "the same rows, in the watchlist's order, whichever answers first"
+    );
+    let h = r.held.lock().unwrap();
+    assert_eq!(h.asked_of("/v1/candles"), 4);
+    assert_eq!(h.candles_most_at_once, 4, "both markets' day-old prices and ranges asked before any answered");
+}
+
+#[tokio::test]
 async fn nothing_is_asked_when_no_update_is_due() {
     let r = setup(json!({})).await;
     r.held.lock().unwrap().down = true;

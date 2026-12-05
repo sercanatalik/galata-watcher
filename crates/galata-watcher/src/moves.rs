@@ -204,12 +204,23 @@ pub async fn run(galata: &check::Markets, paths: &Paths, now_ms: u64) -> Result<
     };
     let (judged, pins) = judge(&config, &watchlist, &held, &quotes, now_ms);
     // The day's range is asked only of a market that moved, and a move is
-    // alerted without it where the tape cannot give one.
-    let mut moves = Vec::with_capacity(judged.len());
-    for m in judged {
-        let range = source::range(&galata.client()?, &m.market, now_ms.saturating_sub(DAY_MS), now_ms).await.unwrap_or(None);
-        moves.push(m.in_range(range));
-    }
+    // alerted without it where the tape cannot give one. The moved markets
+    // are asked together, in their order, as the update's are.
+    let moves: Vec<_> = if judged.is_empty() {
+        Vec::new()
+    } else {
+        let client = galata.client()?;
+        use futures_util::{StreamExt, stream};
+        let client = &client;
+        stream::iter(judged)
+            .map(|m| async move {
+                let range = source::range(client, &m.market, now_ms.saturating_sub(DAY_MS), now_ms).await.unwrap_or(None);
+                m.in_range(range)
+            })
+            .buffered(markets::AT_ONCE)
+            .collect()
+            .await
+    };
     Ok(Outcome {
         alert: (!moves.is_empty()).then(|| alert(&moves, now_ms)),
         changed: pins != held,

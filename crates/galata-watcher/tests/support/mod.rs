@@ -60,6 +60,12 @@ pub struct Held {
     pub spot_pairs: BTreeMap<String, Value>,
     /// Path prefixes answered 500.
     pub refused: Vec<String>,
+    /// How long each `/v1/candles` answer is held back, in ms, so a test can
+    /// see whether reads overlap.
+    pub candle_delay_ms: u64,
+    /// `/v1/candles` reads being answered now, and the most at once.
+    pub candles_in_flight: usize,
+    pub candles_most_at_once: usize,
     pub down: bool,
     pub asked: Vec<String>,
 }
@@ -256,7 +262,17 @@ pub async fn serve(held: Shared) -> String {
                 let held = c.clone();
                 async move {
                     assert_eq!(q(&query, "format").as_deref(), Some("json"), "the watcher reads no Arrow");
-                    let h = held.lock().unwrap();
+                    let delay = {
+                        let mut h = held.lock().unwrap();
+                        h.candles_in_flight += 1;
+                        h.candles_most_at_once = h.candles_most_at_once.max(h.candles_in_flight);
+                        h.candle_delay_ms
+                    };
+                    if delay > 0 {
+                        tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                    }
+                    let mut h = held.lock().unwrap();
+                    h.candles_in_flight -= 1;
                     let ticker = q(&query, "ticker").unwrap_or_default();
                     let bars: Vec<Value> = h
                         .candles

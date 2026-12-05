@@ -10,7 +10,9 @@
 //!
 //! It asks galata-markets for market figures only, nothing about any
 //! account: each market's price now from the market window, and a day ago
-//! and its 24-hour range from the tape. It keeps its own `markets.json`, so it never writes
+//! and its 24-hour range from the tape. Those reads go out together, a
+//! few markets at a time (see [`quotes`]), so an update waits on its slowest
+//! market, not on the sum of them. It keeps its own `markets.json`, so it never writes
 //! another mode's state.
 
 use std::collections::HashMap;
@@ -96,23 +98,34 @@ impl Quote {
 /// price now from the market window, and with `day_ago`, its price 24 hours
 /// before `now_ms` and its range since then, from the tape. A market it
 /// does not serve is left out.
+///
+/// **The markets are asked together**, [`AT_ONCE`] at a time, and a
+/// market's day-old price and range together too: the update waits for the
+/// slowest market rather than the sum of them. The first read that fails
+/// fails the whole, as one after another did.
 pub async fn quotes(client: &Client, markets: &[String], day_ago: bool, now_ms: u64) -> Result<HashMap<String, Quote>, ClientError> {
+    use futures_util::{StreamExt, TryStreamExt, stream};
+
     let prices = source::prices(client, markets, None).await?;
-    let mut out = HashMap::new();
-    for (market, p) in prices {
-        let Some(last) = p.price.map(|s| s.value) else { continue };
-        let mut quote = Quote { last, prev_day: None, high: None, low: None };
-        if day_ago {
-            let then = now_ms.saturating_sub(DAY_MS);
-            quote.prev_day = source::close_at(client, &market, then).await?;
-            if let Some((high, low)) = source::range(client, &market, then, now_ms).await? {
-                (quote.high, quote.low) = (Some(high), Some(low));
-            }
-        }
-        out.insert(market, quote);
+    let lasts = prices.into_iter().filter_map(|(market, p)| Some((market, p.price?.value)));
+    if !day_ago {
+        return Ok(lasts.map(|(market, last)| (market, Quote { last, prev_day: None, high: None, low: None })).collect());
     }
-    Ok(out)
+    let then = now_ms.saturating_sub(DAY_MS);
+    stream::iter(lasts)
+        .map(|(market, last)| async move {
+            let (prev_day, range) =
+                futures_util::future::try_join(source::close_at(client, &market, then), source::range(client, &market, then, now_ms)).await?;
+            let (high, low) = range.map_or((None, None), |(h, l)| (Some(h), Some(l)));
+            Ok::<_, ClientError>((market, Quote { last, prev_day, high, low }))
+        })
+        .buffer_unordered(AT_ONCE)
+        .try_collect()
+        .await
 }
+
+/// How many markets' figures are asked of galata-markets at once.
+pub const AT_ONCE: usize = 8;
 
 /// A percentage as a person reads it, signed and to `places`, its unit in
 /// the column's header: `+0.29`, `-2.3`. A zero reads `+`.
