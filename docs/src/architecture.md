@@ -66,8 +66,11 @@ list galata-desk and capture follow too —
 with its last price (the mid, or the mark where there is no mid) and its
 change over 24 hours, every ten minutes (:00, :10, :20 …), with the PnL summary's
 grace and once-per-slot record (`markets.json`). It asks galata-markets
-for market prices only: each market's price now, and its close a day ago from
-the tape.
+for market prices only: each market's price now, and its close a day ago and
+its 24-hour range from the tape. Those reads go out together, up to eight
+markets at a time, so an update waits on its slowest market rather than on
+every market in turn; the moved markets' ranges for a move alert are asked
+the same way.
 
 **Move alerts** read the shared watchlist and then each of its Hyperliquid
 perpetuals' prices every five minutes, day and night, in one question to
