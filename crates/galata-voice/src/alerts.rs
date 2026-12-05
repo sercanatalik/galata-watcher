@@ -325,8 +325,8 @@ mod tests {
     #[test]
     fn a_stop_loss_fill() {
         let a = an(Kind::StopLoss, "ETH", Some(Side::Sell), Some("0.5"), Some("2900"), Some("hyperliquid/example"));
-        all_say(&a, &["top-loss", "Ether", "example", "sold 0.5 at 2,900"]);
-        assert!(every(&a).contains(&"Stop-loss on Ether filled on example: sold 0.5 at 2,900.".to_string()));
+        all_say(&a, &["top-loss", "Ethereum", "example", "sold 0.5 at 2,900"]);
+        assert!(every(&a).contains(&"Stop-loss on Ethereum filled on example: sold 0.5 at 2,900.".to_string()));
     }
 
     #[test]
@@ -424,11 +424,11 @@ mod tests {
         let a = an(Kind::PriceMove, "", None, None, None, None);
         all_say(
             &with(a.clone(), "ETH up 1.3% to 3,412.5 (pinned 3,368.7)\nBTC down 1.1% to 60,350 (pinned 61,000)"),
-            &["Ether up 1.3 percent to 3,412.5; and Bitcoin down 1.1 percent to 60,350."],
+            &["Ethereum up 1.3 percent to 3,412.5; and Bitcoin down 1.1 percent to 60,350."],
         );
         all_say(
             &with(a.clone(), "ETH up 1.3% to 3,412.5 (pinned 3,368.7), daily high 3,420\nBTC down 1.1% to 60,350 (pinned 61,000), daily low 60,210"),
-            &["Ether up 1.3 percent to 3,412.5, daily high 3,420; and Bitcoin down 1.1 percent to 60,350, daily low 60,210."],
+            &["Ethereum up 1.3 percent to 3,412.5, daily high 3,420; and Bitcoin down 1.1 percent to 60,350, daily low 60,210."],
         );
         let unread = with(a, "ETH up 1.3% to 3,412.5 (pinned 3,368.7)\nsomething else");
         only_fields(&unread);

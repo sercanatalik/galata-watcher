@@ -53,7 +53,7 @@ pub struct Names {
 
 impl Names {
     /// A market as said: `BTC` is Bitcoin, `xyz:NVDA` Nvidia, `ETH 3400C`
-    /// and `ETH-20261225-3400-C` the Ether 3400 call. A ticker without an
+    /// and `ETH-20261225-3400-C` the Ethereum 3400 call. A ticker without an
     /// entry is said as written.
     pub fn market(&self, written: &str) -> String {
         let written = written.trim();
@@ -255,9 +255,9 @@ mod tests {
     #[test]
     fn an_option_is_said_by_underlying_strike_and_side() {
         let n = words().names;
-        assert_eq!(n.market("ETH 3400C"), "the Ether 3400 call");
-        assert_eq!(n.market("ETH 2800P"), "the Ether 2800 put");
-        assert_eq!(n.market("ETH-20261225-3400-C"), "the Ether 3400 call");
+        assert_eq!(n.market("ETH 3400C"), "the Ethereum 3400 call");
+        assert_eq!(n.market("ETH 2800P"), "the Ethereum 2800 put");
+        assert_eq!(n.market("ETH-20261225-3400-C"), "the Ethereum 3400 call");
         assert_eq!(n.market("ZZZ-20261225-12.5-P"), "the ZZZ 12.5 put");
         assert_eq!(n.market("ETH-USDC"), "ETH-USDC");
     }
@@ -292,8 +292,8 @@ mod tests {
 
     #[test]
     fn a_phrase_fills_its_slots_and_drops_a_bracket_it_cannot_fill() {
-        let slots = [("market", "Ether".to_string()), ("account", "example".to_string())];
-        assert_eq!(fill("Stop-loss on {market} filled[ on {account}][: {side} {size} at {price}].", &slots).unwrap(), "Stop-loss on Ether filled on example.");
+        let slots = [("market", "Ethereum".to_string()), ("account", "example".to_string())];
+        assert_eq!(fill("Stop-loss on {market} filled[ on {account}][: {side} {size} at {price}].", &slots).unwrap(), "Stop-loss on Ethereum filled on example.");
         assert_eq!(fill("{Market} filled.", &[("market", "gold".to_string())]).unwrap(), "Gold filled.");
         assert_eq!(fill("{market} at {price}.", &slots), None);
         assert_eq!(fill("{market}[ at {price}].", &[("market", "gold".into()), ("price", String::new())]).unwrap(), "gold.");

@@ -192,7 +192,7 @@ fn has(list: &[String], flat: &str) -> Option<String> {
 
 /// Where each name is mentioned in `text` (lower-cased): `(start, end,
 /// index of the name)`. A name inside a longer name's mention is not a
-/// mention of its own: "Ether" within "the Ether 3400 call".
+/// mention of its own: "Ethereum" within "the Ethereum 3400 call".
 fn mentions(text: &str, subjects: &[String]) -> Vec<(usize, usize, usize)> {
     let mut order: Vec<usize> = (0..subjects.len()).collect();
     order.sort_by_key(|i| std::cmp::Reverse(subjects[*i].len()));
@@ -239,7 +239,7 @@ pub fn check(script: &str, request: &Request, words: &ModelWords) -> Result<Stri
         return Err("too long".into());
     }
     // No digit or number word outside a tag. A name the rules gave may
-    // hold one: "the Ether 3400 call".
+    // hold one: "the Ethereum 3400 call".
     let lower = bare.to_lowercase();
     let mut unnamed = lower.clone();
     for (start, end, _) in mentions(&lower, &request.subjects) {
@@ -548,7 +548,7 @@ mod tests {
     fn a_figure_left_out_or_repeated_is_refused() {
         assert_eq!(refused("A M D is the biggest mover, off [f1] and trading at [f2]. Bitcoin is lower by [f3]."), "[f4] used 0 times");
         assert_eq!(refused(&GOOD.replace("[f4]", "[f3]")), "[f3] used 2 times");
-        assert_eq!(refused(&format!("{GOOD} Ether is off [f5].")), "a tag the rules did not issue");
+        assert_eq!(refused(&format!("{GOOD} Ethereum is off [f5].")), "a tag the rules did not issue");
         assert_eq!(refused(""), "empty");
     }
 
@@ -609,21 +609,21 @@ mod tests {
             after: vec![],
             facts: vec![
                 fact("the book", Figure::Move, Some("3k"), Some(Dir::Up), "total"),
-                fact("the Ether 3400 call", Figure::Move, Some("400 dollars"), Some(Dir::Down), "moved most"),
-                fact("Ether", Figure::Move, None, None, "flat"),
+                fact("the Ethereum 3400 call", Figure::Move, Some("400 dollars"), Some(Dir::Down), "moved most"),
+                fact("Ethereum", Figure::Move, None, None, "flat"),
             ],
             mood: None,
             said: Said::Always,
         };
         let w = words();
         let r = request(Kind::PnlSummary, &plan, &w.model, &mut Rng::new(1)).unwrap();
-        assert!(r.user.contains("- Ether: about FLAT, give no figure"), "{}", r.user);
-        let ok = "The book is ahead [f1]. The Ether 3400 call is the drag, off [f2], and Ether itself is about flat.";
-        assert_eq!(check(ok, &r, &w.model).unwrap(), "The book is ahead 3k. The Ether 3400 call is the drag, off 400 dollars, and Ether itself is about flat.");
+        assert!(r.user.contains("- Ethereum: about FLAT, give no figure"), "{}", r.user);
+        let ok = "The book is ahead [f1]. The Ethereum 3400 call is the drag, off [f2], and Ethereum itself is about flat.";
+        assert_eq!(check(ok, &r, &w.model).unwrap(), "The book is ahead 3k. The Ethereum 3400 call is the drag, off 400 dollars, and Ethereum itself is about flat.");
         // The flat name left out.
-        assert_eq!(check("The book is ahead [f1]. The Ether 3400 call is off [f2].", &r, &w.model).unwrap_err(), "Ether is not mentioned");
+        assert_eq!(check("The book is ahead [f1]. The Ethereum 3400 call is off [f2].", &r, &w.model).unwrap_err(), "Ethereum is not mentioned");
         // A strike that is not the name's is a digit of the model's own.
-        assert_eq!(check("The book is ahead [f1]. The Ether 3500 call is off [f2], Ether flat.", &r, &w.model).unwrap_err(), "a digit outside a tag");
+        assert_eq!(check("The book is ahead [f1]. The Ethereum 3500 call is off [f2], Ethereum flat.", &r, &w.model).unwrap_err(), "a digit outside a tag");
     }
 
     #[test]

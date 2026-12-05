@@ -273,7 +273,7 @@ Alerts since the last digest: 128";
     #[test]
     fn the_nearest_liquidation_within_fifty_percent_is_said() {
         // The 2800 put is 38% away; Nvidia at 72% is not near.
-        all_say(TWELVE, &["he Ether 2800 put", "38 percent"], &["72 percent", "11,000", "11000"]);
+        all_say(TWELVE, &["he Ethereum 2800 put", "38 percent"], &["72 percent", "11,000", "11000"]);
     }
 
     #[test]

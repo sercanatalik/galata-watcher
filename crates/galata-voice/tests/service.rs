@@ -299,7 +299,7 @@ async fn health_answers_without_a_token_and_reveals_no_message() {
     assert_eq!(health["taking_in"], json!(true));
     assert_eq!(health["last_intake_ms"], json!(NOW));
     let said = health.to_string();
-    for secret in ["ETH", "Ether", "2,900", "2900", "example", "top-loss", "sl-1", "0.5"] {
+    for secret in ["ETH", "Ethereum", "2,900", "2900", "example", "top-loss", "sl-1", "0.5"] {
         assert!(!said.contains(secret), "health reveals `{secret}`: {said}");
     }
 }
@@ -419,7 +419,7 @@ async fn an_alert_is_rendered_with_the_configured_voice() {
     let v = voice(Mode::Answers, 5).await;
     let s = start(&v.url, &[]);
     let e = s.take(&stop_loss("sl-1")).await;
-    assert!(e.script.contains("Ether") && e.script.contains("example") && e.script.contains("sold 0.5 at 2,900"), "{}", e.script);
+    assert!(e.script.contains("Ethereum") && e.script.contains("example") && e.script.contains("sold 0.5 at 2,900"), "{}", e.script);
     assert_eq!((&e.wording, e.speak, e.clip.map(|c| c.ms), &e.clip_error), (&Wording::Phrases, true, Some(5_000), &None));
     let asked = v.asked.lock().unwrap().clone();
     assert_eq!(asked.len(), 1);
@@ -449,7 +449,7 @@ async fn a_voice_server_that_never_answers_leaves_the_entry_without_a_clip() {
     assert!(started.elapsed() < Duration::from_secs(5), "an alert's entry within five seconds");
     assert_eq!((e.clip, e.speak), (None, true));
     assert_eq!(e.clip_error.as_deref(), Some("no clip within 1 seconds"));
-    assert!(e.script.contains("Ether"), "the script is kept: {}", e.script);
+    assert!(e.script.contains("Ethereum"), "the script is kept: {}", e.script);
     // The next message is still taken in.
     assert_eq!(s.take(&stop_loss("sl-2")).await.seq, 2);
     assert_eq!(s.health().await["today"]["failed_renders"], json!(2));
@@ -476,7 +476,7 @@ async fn an_absent_voice_server_is_reported_and_messages_are_still_taken_in() {
     assert_eq!(health["taking_in"], json!(true));
     let e = s.take(&stop_loss("sl-1")).await;
     assert_eq!((e.clip, e.clip_error.as_deref()), (None, Some("the voice server does not answer")));
-    assert!(e.script.contains("Ether"));
+    assert!(e.script.contains("Ethereum"));
 }
 
 #[tokio::test]
@@ -607,7 +607,7 @@ async fn over_the_cap_the_oldest_clips_go_and_their_entries_stay() {
     let entries = s.app.store().all();
     assert_eq!(entries.len(), 4, "every entry is still listed");
     assert_eq!(entries.iter().map(|e| e.clip.is_some()).collect::<Vec<_>>(), [false, false, true, true]);
-    assert!(entries.iter().all(|e| e.script.contains("Ether")), "the text and script are kept");
+    assert!(entries.iter().all(|e| e.script.contains("Ethereum")), "the text and script are kept");
     assert_eq!(s.get("/clips/1").await.0, StatusCode::NOT_FOUND);
     assert_eq!(s.get("/clips/4").await.0, StatusCode::OK);
     let held: u64 = std::fs::read_dir(s.data.join("clips")).unwrap().map(|f| f.unwrap().metadata().unwrap().len()).sum();
@@ -625,7 +625,7 @@ async fn the_number_of_movers_is_three_or_five_and_is_kept() {
     let s = start_in(dir.path(), &v.url, &[]);
     assert_eq!(s.get("/settings").await, (StatusCode::OK, json!({"movers": 3})));
     let e = s.take(&markets("m-1", &SIX)).await;
-    for (name, named) in [("A M D", true), ("Bitcoin", true), ("Nvidia", true), ("Ether", false), ("gold", false)] {
+    for (name, named) in [("A M D", true), ("Bitcoin", true), ("Nvidia", true), ("Ethereum", false), ("gold", false)] {
         assert_eq!(e.script.contains(name), named, "{name}: {}", e.script);
     }
     // Four is refused, and nothing changes.
@@ -636,7 +636,7 @@ async fn the_number_of_movers_is_three_or_five_and_is_kept() {
     // Five: reported, and the next update follows it.
     assert_eq!(s.send(with_token(Request::put("/settings"), &json!({"movers": 5}))).await, (StatusCode::OK, json!({"movers": 5})));
     let e = s.take(&markets("m-2", &SIX)).await;
-    for name in ["A M D", "Bitcoin", "Nvidia", "Ether", "gold"] {
+    for name in ["A M D", "Bitcoin", "Nvidia", "Ethereum", "gold"] {
         assert!(e.script.contains(name), "{name}: {}", e.script);
     }
     assert!(!e.script.contains("euro"), "{}", e.script);
@@ -737,7 +737,7 @@ async fn a_summary_is_worded_by_the_model_around_the_rules_figures() {
     let asked = m.asked.lock().unwrap().clone();
     assert_eq!(asked.len(), 1);
     let sent = asked[0].to_string();
-    for absent in ["9.18", "9.2", "100.5", "8.94", "Ether", "ETH", "gold", "GOLD", "euro", "EUR", "3.10", "Markets, 14:30"] {
+    for absent in ["9.18", "9.2", "100.5", "8.94", "Ethereum", "ETH", "gold", "GOLD", "euro", "EUR", "3.10", "Markets, 14:30"] {
         assert!(!sent.contains(absent), "the model was sent `{absent}`: {sent}");
     }
     assert!(sent.contains("A M D: FALLING by [f1]") && sent.contains("Bitcoin: FALLING by [f3]"), "{sent}");
@@ -835,7 +835,7 @@ async fn an_alert_a_health_message_and_an_unspoken_or_figureless_summary_never_r
     let unavailable = summary("m-0", "market_update", "markets", "Markets, 14:30\nlast 24h% H% L%\nBTC 100.5 n/a n/a n/a\nETH 100.5 n/a n/a n/a");
     let e = s.take(&unavailable).await;
     assert_eq!(e.wording, Wording::Phrases);
-    assert!(!e.script.contains("Bitcoin") && !e.script.contains("Ether"), "{}", e.script);
+    assert!(!e.script.contains("Bitcoin") && !e.script.contains("Ethereum"), "{}", e.script);
     // An unreadable summary.
     s.take(&summary("p-0", "pnl_summary", "book", "PnL summary, 17:00\nSomething else entirely")).await;
     assert!(started.elapsed() < Duration::from_millis(900), "none of them waited on the model");
@@ -849,13 +849,13 @@ async fn the_deployments_own_words_are_heard_on_the_next_message() {
     let words = dir.path().join("words");
     std::fs::create_dir_all(&words).unwrap();
     let s = start_in(&dir.path().join("data"), &v.url, &["--words", words.to_str().unwrap()]);
-    assert!(s.take(&stop_loss("sl-1")).await.script.contains("Ether"));
+    assert!(s.take(&stop_loss("sl-1")).await.script.contains("Ethereum"));
     std::fs::write(words.join("names.json"), r#"{"markets": {"ETH": "Ethereum"}}"#).unwrap();
     std::fs::write(words.join("phrases.json"), r#"{"stop_loss": ["Stopped out of {market}."]}"#).unwrap();
     assert_eq!(s.take(&stop_loss("sl-2")).await.script, "Stopped out of Ethereum.");
     // A broken file leaves the service's own words in use.
     std::fs::write(words.join("phrases.json"), "{").unwrap();
-    assert!(s.take(&stop_loss("sl-3")).await.script.contains("Ether"));
+    assert!(s.take(&stop_loss("sl-3")).await.script.contains("Ethereum"));
 }
 
 #[tokio::test]
