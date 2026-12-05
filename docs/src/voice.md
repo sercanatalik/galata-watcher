@@ -35,11 +35,13 @@ total first, and a continuing tense ("is falling") is refused. A book the
 summary notes as a value change is said to be one when it is named, and a
 risk note names the market it is about ("no daily history for Solana").
 
-Four alerts keep part of what happened only in their one line of text, and
+Five alerts keep part of what happened only in their one line of text, and
 that part is read from the line: a price move's direction, size and the
 day's low or high ("Bitcoin is down 1.1 percent to 60,350, daily low 60,210"),
 the side of a level, how far a position is
-from liquidation, and which algo was switched, on or off, and by whom. The
+from liquidation, the share of an account a liquidation took ("Liquidation on
+example: 10 percent of the account was taken"; the instruments are not read
+out), and which algo was switched, on or off, and by whom. The
 line is used only when it is exactly the layout the watcher writes and agrees
 with the alert's market and price; otherwise the alert is said from its fields
 alone. No other alert's text is read.

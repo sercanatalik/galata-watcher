@@ -33,6 +33,20 @@ event arrives.
   after its last fill.
 - **Liquidations**: a Hyperliquid fill marked as liquidating the account, or
   a Derive subaccount stated under liquidation.
+- **Recorded liquidations**: the `liquidations` kind, the ledger's own row of
+  each one, alerted once by its identity (account, phase, id), which is
+  remembered for 35 days. A Derive liquidation takes a share of the
+  subaccount with no fill, and the five-minute snapshot often misses the
+  flag, so this is the alert that says it: the share taken and up to four
+  instruments, never cash or a value. An auction's opening is said unless
+  the subaccount is already alerted as under liquidation. Hyperliquid's
+  record names the fills that carried it out and is dropped where those
+  fills raise the alert. The ledger reads Derive's history every five
+  minutes, so the alert is usually marked late, with the venue's time. A
+  liquidation from before the watcher first followed the kind is the
+  record's history and raises nothing. galata-markets must serve the kind
+  before a watcher that follows it is started: an older one refuses the
+  stream.
 - **Near liquidation of a Derive subaccount**: its net maintenance margin
   within `near_liquidation_pct` of its value, rate-limited per subaccount.
   A Hyperliquid position's is judged every minute instead (below).

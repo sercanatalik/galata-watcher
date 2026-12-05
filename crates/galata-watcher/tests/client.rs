@@ -201,3 +201,48 @@ fn rows_from_history_and_the_stream_read_alike() {
         assert_eq!(row.get(column), historical.get(column), "{column}");
     }
 }
+
+/// **A stream event of a kind the watcher does not know is passed over**
+/// (`capture-liquidations-and-transfers`, task 7.1): galata-markets may send
+/// a variant a watcher built before it has no name for, and a state set of a
+/// kind it reads nothing of. Neither stops the stream, raises an alert or
+/// loses the events around it.
+#[tokio::test]
+async fn an_event_of_a_kind_the_watcher_does_not_know_is_passed_over() {
+    use galata_watcher::stream::StreamState;
+    let envelope = |event: Value| json!({"address":{"Account":{"venue":"hyperliquid","account":"acct"}},"seq":0,"at_micros":2_000_000,"recv_micros":2_000_005,"event":event});
+    let body = format!(
+        "{}id: 2\ndata: {}\n\nid: 3\ndata: {}\n\n{}",
+        fill(1, "a"),
+        envelope(json!({"Unheard": {"phase": "taken", "id": "x", "positions": [{"market": "BTC", "amount": "-1"}]}})),
+        envelope(json!({"StateSet": {"kind": "unheard_state", "rows": [{"Unheard": {"value": "1"}}]}})),
+        fill(4, "d"),
+    );
+    let app = Router::new().route(
+        "/v1/accounts/live",
+        get(move || {
+            let body = body.clone();
+            async move { ([(header::CONTENT_TYPE, "text/event-stream")], body).into_response() }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let c = Client::new(&format!("http://{addr}"), TOKEN);
+    let mut live = c.live(&[acct_account()], &["fills"], None);
+    let config = galata_watcher::config::check(&json!({"telegram_chat": "1"})).unwrap().config;
+    let mut state = StreamState::default();
+    let mut read = Vec::new();
+    while live.last_id() != Some(4) {
+        let event = live.next().await.expect("the stream goes on past what it does not know");
+        assert!(state.handle_event(&event, &config, 2_000).is_empty());
+        read.push((event.id, event.kind));
+    }
+    // The unknown variant is never an event; the unknown state set is one
+    // the rules read nothing of.
+    assert_eq!(read, [(1, "fills".to_string()), (3, "unheard_state".to_string()), (4, "fills".to_string())]);
+    assert_eq!(state.last_id, Some(4));
+    assert_eq!(state.fills.len(), 2, "both fills held, nothing else kept");
+    assert!(state.liquidations.is_empty() && state.under_liquidation.is_empty());
+}

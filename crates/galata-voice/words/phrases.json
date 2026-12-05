@@ -21,6 +21,10 @@
     "Liquidation on {market}[, {account}]: the {position} is gone[, {size} at {price}]."
   ],
   "liquidation.market": ["Liquidation on {market}[, on {account}]."],
+  "liquidation.account.detail": [
+    "Liquidation on {account}: {share} of the account was taken.",
+    "Liquidation. {share} of {account} was taken."
+  ],
   "liquidation.account": ["Liquidation on {account}."],
   "liquidation.bare": ["A position was liquidated."],
   "near_liquidation": [

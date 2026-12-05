@@ -397,6 +397,55 @@ pub fn subaccount_liquidation_message(account: &str, late: bool, event_ms: u64) 
         .line(with_late(late, event_ms, vec![bold(format!("{account} UNDER LIQUIDATION")), text(": the venue is liquidating the subaccount")]))
 }
 
+/// How many instruments a liquidation's message names before it counts the
+/// rest.
+pub const LIQUIDATION_NAMED: usize = 4;
+
+/// The instruments a liquidation took, as a message lists them: the first
+/// [`LIQUIDATION_NAMED`], then how many more.
+fn taken_list(instruments: &[String]) -> String {
+    let named = instruments.iter().take(LIQUIDATION_NAMED).cloned().collect::<Vec<_>>().join(", ");
+    match instruments.len().saturating_sub(LIQUIDATION_NAMED) {
+        0 => named,
+        more => format!("{named} and {more} more"),
+    }
+}
+
+/// **A recorded liquidation of an account as a whole** (a Derive taking,
+/// `capture-liquidations-and-transfers`): the share of the account taken and
+/// the instruments, and no cash or value: `purse_s3 LIQUIDATED: 10% taken:
+/// ETH-PERP, ETH-20261225-4000-C`.
+pub fn liquidation_taken_message(account: &str, share: Option<Decimal>, instruments: &[String], late: bool, event_ms: u64) -> Message {
+    let mut spans = vec![bold(format!("{account} LIQUIDATED"))];
+    if let Some(share) = share {
+        spans.push(text(": "));
+        spans.push(bold(format!("{}% taken", (share * Decimal::ONE_HUNDRED).round_dp(1).normalize())));
+    }
+    if !instruments.is_empty() {
+        spans.push(text(format!(": {}", taken_list(instruments))));
+    }
+    Message::new().icon("🚨").line(with_late(late, event_ms, spans))
+}
+
+/// A liquidation auction the venue opened on an account, before anything
+/// was taken in it.
+pub fn liquidation_opened_message(account: &str, late: bool, event_ms: u64) -> Message {
+    Message::new()
+        .icon("🚨")
+        .line(with_late(late, event_ms, vec![bold(format!("{account} LIQUIDATION OPENED")), text(": the venue opened an auction on the subaccount")]))
+}
+
+/// A recorded liquidation of one market whose fills raised no alert of their
+/// own: the size taken, and no price, since the record states the mark and
+/// not what the fills traded at.
+pub fn market_liquidated_message(account: &str, market: &str, long: bool, size: Decimal, late: bool, event_ms: u64) -> Message {
+    Message::new().icon("🚨").line(with_late(
+        late,
+        event_ms,
+        vec![bold(format!("{market} {} LIQUIDATED", if long { "long" } else { "short" })), text(format!(" on {account}: ")), code(amount(size))],
+    ))
+}
+
 /// A position of one account near its liquidation price.
 pub fn near_position_message(account: &str, market: &str, mark: Decimal, liquidation: Decimal, distance_pct: Decimal) -> Message {
     Message::new().icon("⚠️").line(vec![

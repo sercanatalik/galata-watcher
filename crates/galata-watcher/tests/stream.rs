@@ -352,3 +352,217 @@ fn alerts_name_an_account_by_its_label_and_keep_its_alias_in_their_ids() {
     assert!(out[0].text.starts_with("vol book "), "{}", out[0].text);
     assert_eq!(out[0].account.as_deref(), Some("derive-xyz/purse_s3"));
 }
+
+// ---- recorded liquidations (`capture-liquidations-and-transfers`) ----------
+
+/// A state that has followed recorded liquidations since `from`.
+fn following(from: u64) -> StreamState {
+    StreamState { liquidations_from_ms: Some(from), ..StreamState::default() }
+}
+
+/// A Derive liquidation as the stream sends it: one row, its balances listed.
+fn derive_liquidation(phase: &str, id: &str, at_ms: u64, share: Option<&str>, instruments: &[&str]) -> client::Row {
+    let positions: Vec<Value> = instruments.iter().map(|m| json!({"dex": null, "market": m, "amount": "-1", "price": null, "realised_pnl": null})).collect();
+    let mut r = row(json!({"phase": phase, "id": id, "auction": "a1", "method": "solvent", "share": share, "cash": "1", "fee": null,
+        "positions": positions, "collateral": [], "trade_ids": [], "ticker": null, "at_micros": at_ms * 1_000}));
+    r.insert("venue".into(), json!("derive-xyz"));
+    r.insert("account".into(), json!("purse_s3"));
+    r
+}
+
+const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+
+#[test]
+fn a_derive_liquidation_no_flag_stated_is_alerted_and_three_in_a_day_are_three() {
+    let c = cfg(json!({"stop_alerts": false}));
+    let mut s = following(1_000);
+    let t = 10 * DAY_MS;
+    let out = s.handle(&derive(), "liquidations", &[derive_liquidation("taken", "op-1", t, Some("0.1"), &["ETH-PERP", "ETH-20261225-4000-C"])], &c, t + 60_000);
+    assert_eq!(out.len(), 1, "{out:?}");
+    let a = &out[0];
+    assert_eq!((a.kind, a.account.as_deref(), a.late), (Kind::Liquidation, Some("derive-xyz/purse_s3"), false));
+    assert_eq!(a.text, "purse_s3 LIQUIDATED: 10% taken: ETH-PERP, ETH-20261225-4000-C");
+    assert_eq!((a.size, a.price), (None, None), "no size, cash or value");
+    assert!(!a.text.contains("cash") && !a.text.contains("value"), "{}", a.text);
+    // The HTML says the same words.
+    let html = a.html.as_deref().unwrap();
+    let mut said = String::new();
+    let mut tag = false;
+    for ch in html.chars() {
+        match ch {
+            '<' => tag = true,
+            '>' => tag = false,
+            _ if !tag => said.push(ch),
+            _ => {}
+        }
+    }
+    assert!(said.ends_with(&a.text), "{said}");
+    for (i, id) in ["op-2", "op-3"].iter().enumerate() {
+        let at = t + (i as u64 + 1) * 3_600_000;
+        let again = s.handle(&derive(), "liquidations", &[derive_liquidation("taken", id, at, Some("0.25"), &["ETH-PERP"])], &c, at + 1_000);
+        assert_eq!(again.len(), 1);
+        assert_eq!(again[0].text, "purse_s3 LIQUIDATED: 25% taken: ETH-PERP");
+    }
+    assert_eq!(s.liquidations.len(), 3);
+}
+
+#[test]
+fn a_liquidation_delivered_again_after_a_restart_is_not_alerted_again() {
+    let c = cfg(json!({}));
+    let mut s = following(1_000);
+    let t = 10 * DAY_MS;
+    let taking = derive_liquidation("taken", "op-1", t, Some("0.1"), &["ETH-PERP"]);
+    assert_eq!(s.handle(&derive(), "liquidations", std::slice::from_ref(&taking), &c, t + 1_000).len(), 1);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stream.json");
+    s.save(&path).unwrap();
+    let mut restarted = StreamState::load(&path).unwrap();
+    assert!(restarted.handle(&derive(), "liquidations", &[taking], &c, t + 90_000).is_empty());
+    // History's rows of it, one a balance, are the same liquidation.
+    let mut by_balance = derive_liquidation("taken", "op-1", t, Some("0.1"), &[]);
+    by_balance.insert("entry".into(), json!("position"));
+    by_balance.insert("ticker".into(), json!("ETH-PERP"));
+    by_balance.insert("amount".into(), json!("-1"));
+    assert!(restarted.handle(&derive(), "liquidations", &[by_balance], &c, t + 95_000).is_empty());
+    assert_eq!(restarted.tick(&c, t + 20 * DAY_MS).len(), 0);
+    assert_eq!(restarted.liquidations.len(), 1, "remembered past the longest history read");
+}
+
+#[test]
+fn historys_rows_of_one_liquidation_are_one_alert_naming_each_instrument() {
+    let c = cfg(json!({}));
+    let mut s = following(1_000);
+    let t = 10 * DAY_MS;
+    let rows: Vec<client::Row> = ["ETH-PERP", "ETH-20261225-4000-C", "BTC-PERP", "SOL-PERP", "ETH-20261225-3000-P", "USDC"]
+        .iter()
+        .map(|name| {
+            let mut r = derive_liquidation("taken", "op-9", t, Some("0.5"), &[]);
+            r.remove("positions");
+            r.insert("entry".into(), json!(if *name == "USDC" { "collateral" } else { "position" }));
+            r.insert("ticker".into(), json!(name));
+            r.insert("amount".into(), json!("-2"));
+            r
+        })
+        .collect();
+    let out = s.handle(&derive(), "liquidations", &rows, &c, t + 1_000);
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].text, "purse_s3 LIQUIDATED: 50% taken: ETH-PERP, ETH-20261225-4000-C, BTC-PERP, SOL-PERP and 1 more");
+}
+
+#[test]
+fn an_auctions_opening_is_alerted_unless_the_subaccount_is_already_said_under_liquidation() {
+    let c = cfg(json!({"near_liquidation_pct": "2"}));
+    let t = 10 * DAY_MS;
+    let mut s = following(1_000);
+    let out = s.handle(&derive(), "liquidations", &[derive_liquidation("opened", "1790000000", t, None, &[])], &c, t + 1_000);
+    assert_eq!(out.len(), 1);
+    assert_eq!(out[0].text, "purse_s3 LIQUIDATION OPENED: the venue opened an auction on the subaccount");
+    assert!(s.handle(&derive(), "margin_state", &[margin("9000", "-50", true)], &c, t + 2_000).is_empty(), "the opening said it");
+
+    let mut s = following(1_000);
+    assert_eq!(s.handle(&derive(), "margin_state", &[margin("9000", "-50", true)], &c, t).len(), 1);
+    assert!(s.handle(&derive(), "liquidations", &[derive_liquidation("opened", "1790000000", t, None, &[])], &c, t + 1_000).is_empty());
+    // What was taken in it is still said.
+    assert_eq!(s.handle(&derive(), "liquidations", &[derive_liquidation("taken", "op-1", t + 60_000, Some("0.1"), &["ETH-PERP"])], &c, t + 61_000).len(), 1);
+}
+
+/// Hyperliquid's recorded liquidation of the fixture's fills.
+fn hyperliquid_recorded(events: &[LiveEvent]) -> client::Row {
+    let mine: Vec<&client::Row> = events.iter().map(|e| &e.rows[0]).filter(|r| client::flag(r, "liquidated") == Some(true)).collect();
+    let ids: Vec<&str> = mine.iter().map(|r| client::text(r, "trade_id").unwrap()).collect();
+    let size: Decimal = mine.iter().map(|r| client::dec(r, "size").unwrap()).sum();
+    let at = mine[0]["at_micros"].clone();
+    row(json!({"phase": "taken", "id": "BTC:1", "method": "market", "share": null, "trade_ids": ids, "collateral": [], "ticker": null, "at_micros": at,
+        "positions": [{"dex": null, "market": "BTC", "amount": (-size).to_string(), "price": "1", "realised_pnl": null}]}))
+}
+
+#[test]
+fn a_recorded_hyperliquid_liquidation_its_fills_alerted_is_dropped() {
+    let events = recorded("hyperliquid_liquidation.jsonl");
+    let c = cfg(json!({"stop_alerts": false}));
+    let now = events.iter().map(|e| client::time_ms(&e.rows[0])).max().unwrap() + 1_000;
+    let record = hyperliquid_recorded(&events);
+    // The fills alerted, then the record a minute later.
+    let mut s = following(1);
+    let mut alerts = Vec::new();
+    for e in &events {
+        alerts.extend(s.handle_event(e, &c, now));
+    }
+    alerts.extend(s.tick(&c, now + 3_000));
+    alerts.extend(s.handle(&acct(), "liquidations", std::slice::from_ref(&record), &c, now + 60_000));
+    assert_eq!(alerts.iter().filter(|a| a.kind == Kind::Liquidation).count(), 1, "{alerts:?}");
+    // The record while its fills are still held.
+    let mut s = following(1);
+    let mut alerts = Vec::new();
+    for e in &events {
+        alerts.extend(s.handle_event(e, &c, now));
+    }
+    alerts.extend(s.handle(&acct(), "liquidations", std::slice::from_ref(&record), &c, now + 100));
+    alerts.extend(s.tick(&c, now + 3_000));
+    assert_eq!(alerts.iter().filter(|a| a.kind == Kind::Liquidation).count(), 1, "{alerts:?}");
+    assert!(alerts[0].text.starts_with("BTC long LIQUIDATED on acct: "), "the fills' own: {}", alerts[0].text);
+    // The record before its fills: it is said, and the fills are not.
+    let mut s = following(1);
+    let mut alerts = s.handle(&acct(), "liquidations", std::slice::from_ref(&record), &c, now);
+    assert_eq!(alerts.len(), 1);
+    assert_eq!((alerts[0].market.as_str(), alerts[0].price), ("BTC", None));
+    for e in &events {
+        alerts.extend(s.handle_event(e, &c, now + 100));
+    }
+    alerts.extend(s.tick(&c, now + COMBINE_MS));
+    assert_eq!(alerts.iter().filter(|a| a.kind == Kind::Liquidation).count(), 1, "{alerts:?}");
+}
+
+#[test]
+fn a_liquidation_delivered_forty_minutes_on_is_late_with_the_venues_time() {
+    let c = cfg(json!({}));
+    let mut s = following(1_000);
+    let t = 1_790_000_000_000;
+    let out = s.handle(&derive(), "liquidations", &[derive_liquidation("taken", "op-1", t, Some("0.1"), &["ETH-PERP"])], &c, t + 40 * 60_000);
+    assert_eq!(out.len(), 1);
+    assert!(out[0].late);
+    assert_eq!(out[0].event_ms, t);
+    assert!(out[0].text.starts_with("[late: happened ") && out[0].text.ends_with("purse_s3 LIQUIDATED: 10% taken: ETH-PERP"), "{}", out[0].text);
+    const { assert!(LATE_MS < 40 * 60_000) };
+}
+
+#[test]
+fn a_first_start_over_a_record_of_past_liquidations_alerts_none() {
+    let c = cfg(json!({}));
+    let t = 1_790_000_000_000;
+    // A state from before recorded liquidations were followed.
+    let mut s = StreamState::default();
+    let past: Vec<client::Row> = (0..3).map(|i| derive_liquidation("taken", &format!("op-{i}"), t - (i + 1) * 3_600_000, Some("0.1"), &["ETH-PERP"])).collect();
+    assert!(s.handle(&derive(), "liquidations", &past, &c, t).is_empty());
+    assert_eq!(s.liquidations_from_ms, Some(t));
+    assert!(s.handle(&derive(), "liquidations", &past, &c, t + 60_000).is_empty(), "nor when read again");
+    // One after the start is alerted.
+    assert_eq!(s.handle(&derive(), "liquidations", &[derive_liquidation("taken", "op-new", t + 120_000, Some("0.1"), &["ETH-PERP"])], &c, t + 130_000).len(), 1);
+}
+
+#[test]
+fn the_liquidation_messages_fit_the_table_width_a_line_wraps_at() {
+    use galata_watcher::alert;
+    // The longest instrument name the venue gives is an option's.
+    let instruments: Vec<String> = (0..9).map(|i| format!("ETH-20261225-{}-C", 4000 + i)).collect();
+    let m = alert::liquidation_taken_message("purse_s3", "0.125".parse().ok(), &instruments, false, 0);
+    let text = m.plain();
+    assert_eq!(text.lines().count(), 1);
+    assert_eq!(text.matches("ETH-").count(), alert::LIQUIDATION_NAMED, "{text}");
+    assert!(text.ends_with(" and 5 more"), "{text}");
+    assert!(text.starts_with("purse_s3 LIQUIDATED: 12.5% taken: "), "{text}");
+    for word in text.split(' ') {
+        assert!(word.chars().count() <= galata_watcher::host::TABLE_WIDTH, "{word} cannot wrap");
+    }
+    assert_eq!(Kind::Liquidation.topic(), alert::Topic::Risk);
+}
+
+#[test]
+fn an_event_of_a_kind_this_build_does_not_read_changes_nothing() {
+    let c = cfg(json!({}));
+    let mut s = following(1);
+    let before = s.clone();
+    assert!(s.handle(&derive(), "settlements", &[row(json!({"phase": "taken", "id": "x"}))], &c, 5).is_empty());
+    assert_eq!(s, before);
+    assert!(KINDS.contains(&"liquidations"));
+}

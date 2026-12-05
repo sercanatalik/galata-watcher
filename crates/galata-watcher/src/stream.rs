@@ -16,6 +16,13 @@
 //! - **A liquidation** (D3, D9) is a fill marked `liquidated`, alerted per
 //!   account and market, or a Derive subaccount's margin stated
 //!   `under_liquidation`, alerted once until it is no longer stated so.
+//! - **A recorded liquidation** (`capture-liquidations-and-transfers`) is the
+//!   ledger's own row of one, alerted once by its identity: each taking of a
+//!   Derive subaccount, which no fill and often no flag states, and an
+//!   auction's opening unless the subaccount is already alerted as under
+//!   liquidation. Hyperliquid's names its fills, and is dropped where those
+//!   fills are alerted. One whose venue time precedes the watcher's first
+//!   start with this behaviour is history, and raises nothing.
 //! - **Near liquidation** (D3) of a Derive subaccount is its net maintenance
 //!   margin within the configured share of its value, rate-limited as
 //!   [`nearliq::due`] says. A Hyperliquid position's is the minute check's
@@ -53,11 +60,19 @@ pub const ORDER_MEMORY_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 /// How long a handled fill is remembered, so history read again after a
 /// restart does not alert it twice.
 pub const FILL_MEMORY_MS: u64 = 2 * 24 * 60 * 60 * 1000;
+/// How long a recorded liquidation, and the fills a liquidation alert
+/// covered, are remembered: longer than the longest history galata-markets
+/// answers, so one read again is never alerted again.
+pub const LIQUIDATION_MEMORY_MS: u64 = 35 * 24 * 60 * 60 * 1000;
 
 /// The kinds the stream follows. Derive's subaccount margin is the state its
 /// near-liquidation is read from; Hyperliquid's positions are not followed,
 /// since the minute check judges them against their markets' marks.
-pub const KINDS: [&str; 3] = ["fills", "order_updates", "margin_state"];
+///
+/// `liquidations` is the ledger's record of each one. A galata-markets that
+/// predates the kind refuses a stream naming it, so the ledger and
+/// galata-markets are deployed before a watcher that follows it.
+pub const KINDS: [&str; 4] = ["fills", "order_updates", "margin_state", "liquidations"];
 
 /// The alert kind for a fill of a Hyperliquid trigger order of this type:
 /// a type starting `Take Profit` is a take-profit, any other containing
@@ -209,6 +224,10 @@ pub struct Held {
     /// account's do.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instrument_venue: Option<String>,
+    /// Every fill's trade id: what a recorded liquidation naming them is
+    /// matched by.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trade_ids: Vec<String>,
 }
 
 impl Held {
@@ -248,6 +267,18 @@ pub struct StreamState {
     /// moved to the minute check, and is inert.
     #[serde(default)]
     pub near: BTreeMap<String, NearSent>,
+    /// Recorded liquidations handled, by `venue/alias/phase/id`, with when.
+    #[serde(default)]
+    pub liquidations: BTreeMap<String, u64>,
+    /// Fills a liquidation alert covered, by `venue/alias/trade_id`, with
+    /// when: a recorded liquidation naming only these says nothing new.
+    #[serde(default)]
+    pub liquidation_trades: BTreeMap<String, u64>,
+    /// When the watcher first ran following recorded liquidations. One whose
+    /// venue time is not after it is the record's history, backfilled when
+    /// the ledger first read it, and is not alerted.
+    #[serde(default)]
+    pub liquidations_from_ms: Option<u64>,
     /// How each account is named in an alert, from the latest account
     /// listing (`show-venue-account-labels`). Not saved: asked again with
     /// the accounts every minute.
@@ -293,6 +324,7 @@ impl StreamState {
     /// One kind's rows of one account, from the stream or from history.
     pub fn handle(&mut self, account: &AccountRef, kind: &str, rows: &[Row], config: &Config, now_ms: u64) -> Vec<Alert> {
         let mut out = Vec::new();
+        self.liquidations_from_ms.get_or_insert(now_ms);
         match kind {
             "order_updates" => {
                 for row in rows {
@@ -332,6 +364,8 @@ impl StreamState {
             "margin_state" if !self.algos.contains_key(&account.path()) => {
                 out.extend(self.subaccounts(account, rows, config, now_ms))
             }
+            "liquidations" if !self.algos.contains_key(&account.path()) => out.extend(self.recorded_liquidations(account, rows, now_ms)),
+            // A kind this build does not read: nothing, and nothing kept.
             _ => {}
         }
         out
@@ -381,11 +415,14 @@ impl StreamState {
     /// What time settles: fills whose wait is over. Forgets orders and fills
     /// older than their memory.
     pub fn tick(&mut self, config: &Config, now_ms: u64) -> Vec<Alert> {
+        self.liquidations_from_ms.get_or_insert(now_ms);
         let keys: Vec<String> = self.held.keys().cloned().collect();
         let mut out = Vec::new();
         for key in keys {
             out.extend(self.settle(&key, config, now_ms, true));
         }
+        self.liquidations.retain(|_, t| now_ms.saturating_sub(*t) < LIQUIDATION_MEMORY_MS);
+        self.liquidation_trades.retain(|_, t| now_ms.saturating_sub(*t) < LIQUIDATION_MEMORY_MS);
         self.orders.retain(|_, o| now_ms.saturating_sub(o.seen_ms) < ORDER_MEMORY_MS);
         self.fills.retain(|_, t| now_ms.saturating_sub(*t) < FILL_MEMORY_MS);
         out
@@ -405,6 +442,10 @@ impl StreamState {
         let market = client::market(row);
         let side = if client::text(row, "side") == Some("bid") { Side::Buy } else { Side::Sell };
         let liquidated = client::flag(row, "liquidated") == Some(true);
+        // A liquidation the record already raised the alert for.
+        if liquidated && self.liquidation_trades.contains_key(&format!("{}/{trade_id}", account.path())) {
+            return None;
+        }
         let key = if liquidated {
             format!("liq/{}/{market}", account.path())
         } else {
@@ -430,7 +471,9 @@ impl StreamState {
             last_handled_ms: now_ms,
             start_position: client::dec(row, "start_position"),
             instrument_venue: client::text(row, "instrument_venue").map(str::to_string),
+            trade_ids: Vec::new(),
         });
+        held.trade_ids.push(trade_id.to_string());
         held.size += size;
         held.notional += size * price;
         held.event_ms = held.event_ms.max(time);
@@ -462,6 +505,9 @@ impl StreamState {
             // A liquidation: once the rest of its fills have had time to come.
             if waited && quiet >= LIQUIDATION_MS {
                 let held = self.held.remove(key).expect("present");
+                for trade in &held.trade_ids {
+                    self.liquidation_trades.insert(format!("{}/{trade}", held.account.path()), now_ms);
+                }
                 let name = self.display.of(&held.account).to_string();
                 return vec![liquidation_alert(&held, &name, now_ms)];
             }
@@ -551,6 +597,153 @@ impl StreamState {
                 }
                 .with_message(&alert::near_subaccount_message(self.display.of(account), value, maintenance, pct)),
             );
+        }
+        out
+    }
+}
+
+/// One recorded liquidation, from its rows: the stream's one row holds its
+/// balances as lists, and history's rows are one per balance.
+struct Recorded {
+    phase: String,
+    id: String,
+    event_ms: u64,
+    share: Option<Decimal>,
+    /// Each instrument taken and the signed change in its position.
+    positions: Vec<(String, Option<Decimal>)>,
+    trade_ids: Vec<String>,
+}
+
+/// The recorded liquidations a set of rows states, in the order first met.
+fn recorded(rows: &[Row]) -> Vec<Recorded> {
+    let mut out: Vec<Recorded> = Vec::new();
+    for row in rows {
+        let (Some(phase), Some(id)) = (client::text(row, "phase"), client::text(row, "id")) else { continue };
+        let at = match out.iter().position(|r| r.phase == phase && r.id == id) {
+            Some(at) => at,
+            None => {
+                out.push(Recorded {
+                    phase: phase.to_string(),
+                    id: id.to_string(),
+                    event_ms: client::time_ms(row),
+                    share: client::dec(row, "share"),
+                    positions: Vec::new(),
+                    trade_ids: Vec::new(),
+                });
+                out.len() - 1
+            }
+        };
+        let found = &mut out[at];
+        // The stream's row: the lists as the ledger recorded them.
+        for entry in row.get("positions").and_then(|v| v.as_array()).into_iter().flatten() {
+            let Some(market) = entry.get("market").and_then(|m| m.as_str()) else { continue };
+            let market = match entry.get("dex").and_then(|d| d.as_str()) {
+                Some(dex) if !dex.is_empty() => format!("{dex}:{market}"),
+                _ => market.to_string(),
+            };
+            let amount = entry.get("amount").and_then(|a| a.as_str()).and_then(|a| a.parse().ok());
+            found.positions.push((market, amount));
+        }
+        // History's row: one balance, named by the projection's columns.
+        if client::text(row, "entry") == Some("position") {
+            found.positions.push((client::market(row), client::dec(row, "amount")));
+        }
+        let ids: Vec<String> = match row.get("trade_ids") {
+            Some(serde_json::Value::Array(ids)) => ids.iter().filter_map(|i| i.as_str().map(str::to_string)).collect(),
+            Some(serde_json::Value::String(ids)) => ids.split(',').filter(|i| !i.is_empty()).map(str::to_string).collect(),
+            _ => Vec::new(),
+        };
+        for id in ids {
+            if !found.trade_ids.contains(&id) {
+                found.trade_ids.push(id);
+            }
+        }
+    }
+    out
+}
+
+impl StreamState {
+    /// **The ledger's recorded liquidations**, each alerted once by its
+    /// identity (`capture-liquidations-and-transfers`, design D8).
+    fn recorded_liquidations(&mut self, account: &AccountRef, rows: &[Row], now_ms: u64) -> Vec<Alert> {
+        let mut out = Vec::new();
+        let path = account.path();
+        let from = self.liquidations_from_ms.unwrap_or(now_ms);
+        for found in recorded(rows) {
+            let key = format!("{path}/{}/{}", found.phase, found.id);
+            if self.liquidations.insert(key, now_ms).is_some() {
+                continue;
+            }
+            // The record's history, from before the watcher followed it.
+            if found.event_ms <= from {
+                continue;
+            }
+            let late = now_ms.saturating_sub(found.event_ms) > LATE_MS;
+            let name = self.display.of(account).to_string();
+            let alert = |id: String, market: String, side: Option<Side>, size: Option<Decimal>| Alert {
+                id,
+                kind: Kind::Liquidation,
+                market,
+                side,
+                size,
+                price: None,
+                event_ms: found.event_ms,
+                detected_ms: now_ms,
+                late,
+                text: String::new(),
+                html: None,
+                account: Some(path.clone()),
+            };
+            match found.phase.as_str() {
+                // An auction opened: said unless the subaccount is already
+                // alerted as under liquidation, and it stands for that alert
+                // until a snapshot says the liquidation is over.
+                "opened" => {
+                    if self.under_liquidation.insert(path.clone()) {
+                        out.push(
+                            alert(format!("liq-{}-{}-open-{}", account.venue, account.alias, found.id), String::new(), None, None)
+                                .with_message(&alert::liquidation_opened_message(&name, late, found.event_ms)),
+                        );
+                    }
+                }
+                // Carried out by fills (Hyperliquid): the fills' own alert
+                // says it, where they are held for one or have raised it.
+                "taken" if !found.trade_ids.is_empty() => {
+                    let covered = found.trade_ids.iter().all(|trade| {
+                        self.liquidation_trades.contains_key(&format!("{path}/{trade}"))
+                            || self.held.values().any(|h| h.order_id.is_none() && h.account == *account && h.trade_ids.contains(trade))
+                    });
+                    if covered {
+                        continue;
+                    }
+                    // Its fills, should they come after it, say nothing new.
+                    for trade in &found.trade_ids {
+                        self.liquidation_trades.insert(format!("{path}/{trade}"), now_ms);
+                    }
+                    let Some((market, amount)) = found.positions.first().cloned() else { continue };
+                    // A position that fell was a long.
+                    let long = amount.is_none_or(|a| a.is_sign_negative());
+                    let size = amount.map(|a| a.abs().normalize());
+                    out.push(
+                        alert(
+                            format!("liq-{}-{}-{}", account.venue, account.alias, found.id),
+                            market.clone(),
+                            Some(if long { Side::Sell } else { Side::Buy }),
+                            size,
+                        )
+                        .with_message(&alert::market_liquidated_message(&name, &market, long, size.unwrap_or_default(), late, found.event_ms)),
+                    );
+                }
+                // A share of the account taken (Derive), with no fill.
+                "taken" => {
+                    let instruments: Vec<String> = found.positions.iter().map(|(market, _)| market.clone()).collect();
+                    out.push(
+                        alert(format!("liq-{}-{}-{}", account.venue, account.alias, found.id), String::new(), None, None)
+                            .with_message(&alert::liquidation_taken_message(&name, found.share, &instruments, late, found.event_ms)),
+                    );
+                }
+                _ => {}
+            }
         }
         out
     }
@@ -701,8 +894,8 @@ pub const CATCH_UP_OVERLAP_MS: u64 = 5 * 60 * 1000;
 pub const CATCH_UP_MAX_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 
 /// **Everything since the last event handled, from galata-markets' history**
-/// (`watcher-liveness`): each account's order updates, then its fills, in
-/// time order. A fill handled before is not alerted again, and an event from
+/// (`watcher-liveness`): each account's order updates, then its fills, then
+/// its recorded liquidations, in time order. A fill handled before is not alerted again, and an event from
 /// more than three minutes ago is alerted late. Returns the alerts and the
 /// stream position the live stream continues after: never before the last
 /// event handled.
@@ -723,12 +916,14 @@ pub async fn catch_up(
     let (from_us, to_us) = ((from * 1_000) as i64, ((now_ms + 1) * 1_000) as i64);
     let mut position: Option<u64> = None;
     let mut read = Vec::new();
-    for kind in ["order_updates", "fills"] {
+    for kind in ["order_updates", "fills", "liquidations"] {
         for account in accounts {
             let h = match client.history(account, kind, from_us, to_us).await {
                 Ok(h) => h,
                 // An account no source holds anything of yet.
                 Err(client::ClientError::Refused { status: 404, .. }) => continue,
+                // A galata-markets that does not serve the kind.
+                Err(client::ClientError::Refused { .. }) if kind == "liquidations" => continue,
                 Err(e) => return Err(e),
             };
             position = Some(position.map_or(h.position, |p| p.min(h.position)));
