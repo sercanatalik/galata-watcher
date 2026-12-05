@@ -112,7 +112,7 @@ impl Config {
                         })
                         .collect::<Result<_, _>>()?,
                 };
-                Some(ModelConfig { url: url.clone(), name: or("--model-name", "local/inkling-2-mini"), timeout: seconds("--model-timeout-s", 20)?, kinds })
+                Some(ModelConfig { url: url.clone(), name: or("--model-name", "local/inkling-2-mini"), timeout: seconds("--model-timeout-s", 60)?, kinds })
             }
         };
         Ok(Config {
