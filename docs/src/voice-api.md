@@ -88,7 +88,7 @@ galata-voice check FILE-OR-DIRECTORY... [--since-ms N]
 | `--converter` | `afconvert` | makes the AAC clip |
 | `--model-url` | none | without it there is no language model |
 | `--model-name` | `local/inkling-2-mini` | |
-| `--model-timeout-s` | `20` | a summary not worded in this time uses stored phrases |
+| `--model-timeout-s` | `60` | a summary not worded in this time uses stored phrases |
 | `--model-kinds` | all three | which summaries the model words; `none` turns it off |
 
 **Running without the language model** is the default of the binary and a

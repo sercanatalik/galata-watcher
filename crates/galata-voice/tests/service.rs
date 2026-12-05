@@ -281,7 +281,7 @@ fn the_configuration_is_read_from_the_arguments() {
     let off = Config::from_args(["--data", "/d", "--model-url", "http://127.0.0.1:8", "--model-kinds", "none"].map(String::from)).unwrap();
     assert!(off.model.unwrap().kinds.is_empty());
     let on = Config::from_args(["--data", "/d", "--model-url", "http://127.0.0.1:8"].map(String::from)).unwrap();
-    assert_eq!(on.model.unwrap().timeout, Duration::from_secs(20));
+    assert_eq!(on.model.unwrap().timeout, Duration::from_secs(60));
 
     assert!(Config::from_args(Vec::new()).unwrap_err().contains("--data"));
     assert!(Config::from_args(["--nope".to_string()]).unwrap_err().contains("--nope"));
@@ -779,10 +779,10 @@ async fn a_model_that_never_answers_is_given_up_at_its_limit_and_the_clip_still_
 }
 
 #[tokio::test]
-async fn the_limits_as_configured_bound_a_summary_to_thirty_seconds() {
-    // Twenty seconds for the model and eight for the voice, unless set.
+async fn the_limits_as_configured_bound_a_summary_to_seventy_seconds() {
+    // Sixty seconds for the model and eight for the voice, unless set.
     let config = Config::from_args(["--data", "/d", "--model-url", "http://127.0.0.1:8"].map(String::from)).unwrap();
-    assert!(config.model.unwrap().timeout + config.voice.timeout < Duration::from_secs(30));
+    assert!(config.model.unwrap().timeout + config.voice.timeout < Duration::from_secs(70));
 }
 
 #[tokio::test]
