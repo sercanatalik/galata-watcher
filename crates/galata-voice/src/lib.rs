@@ -10,6 +10,9 @@
 //! | `GET /clips/{seq}`    | yes   | an entry's clip, AAC in an `.m4a` file              |
 //! | `GET /settings`       | yes   | how many movers a market update names               |
 //! | `PUT /settings`       | yes   | set it: `{"movers": 3}` or `5`                      |
+//!
+//! Started with a public host, it also publishes the spoken market clips
+//! there: see [`publish`].
 
 pub mod alerts;
 pub mod check;
@@ -17,6 +20,7 @@ pub mod digest;
 pub mod markets;
 pub mod model;
 pub mod pnl;
+pub mod publish;
 pub mod render;
 pub mod say;
 pub mod script;
@@ -43,6 +47,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::model::ModelConfig;
+use crate::publish::{Public, Publisher};
 use crate::render::{VoiceConfig, VoiceState};
 use crate::script::Scripter;
 use crate::store::{Draft, Entry, Store};
@@ -69,19 +74,22 @@ pub struct Config {
     pub voice: VoiceConfig,
     /// The language model, where one words the summaries.
     pub model: Option<ModelConfig>,
+    /// Whether and where the market clips are published. Off unless asked.
+    pub public: Public,
 }
 
 impl Config {
     pub const USAGE: &str = "usage: galata-voice --data DIR [--bind ADDR:PORT] [--token-file PATH] [--words DIR]\n\
         \x20      [--voice-url URL] [--voice-model DIR] [--voice NAME] [--voice-timeout-s N] [--converter PROGRAM]\n\
-        \x20      [--model-url URL] [--model-name NAME] [--model-timeout-s N] [--model-kinds market_update,pnl_summary,digest|none]";
+        \x20      [--model-url URL] [--model-name NAME] [--model-timeout-s N] [--model-kinds market_update,pnl_summary,digest|none]\n\
+        \x20      [--public-url URL --public-channel NAME --public-key-file PATH] [--public-kinds market_update,price_move] [--public-dry-run on|off]";
 
     /// Read the configuration from the command line's arguments.
     pub fn from_args(args: impl IntoIterator<Item = String>) -> Result<Self, String> {
         let mut given: HashMap<&'static str, String> = HashMap::new();
-        const NAMES: [&str; 13] = [
+        const NAMES: [&str; 18] = [
             "--data", "--bind", "--token-file", "--words", "--voice-url", "--voice-model", "--voice", "--voice-timeout-s", "--converter", "--model-url",
-            "--model-name", "--model-timeout-s", "--model-kinds",
+            "--model-name", "--model-timeout-s", "--model-kinds", "--public-url", "--public-channel", "--public-key-file", "--public-kinds", "--public-dry-run",
         ];
         let mut it = args.into_iter();
         while let Some(a) = it.next() {
@@ -128,6 +136,7 @@ impl Config {
                 converter: or("--converter", "afconvert"),
             },
             model,
+            public: Public::from_given(|name| given.get(name).cloned()),
         })
     }
 }
@@ -150,6 +159,8 @@ pub struct Offer {
 }
 
 type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
+/// The publisher and the task it runs in, once started.
+type Running = Arc<Mutex<Option<(Arc<Publisher>, tokio::task::AbortHandle)>>>;
 
 #[derive(Clone)]
 pub struct App {
@@ -171,6 +182,10 @@ pub struct App {
     rendering: Arc<tokio::sync::Mutex<()>>,
     /// Whether the voice is being warmed now.
     warming: Arc<std::sync::atomic::AtomicBool>,
+    /// What the service was told about publishing.
+    public: Arc<Public>,
+    /// The publisher, once [`App::publish`] has started it.
+    publisher: Running,
 }
 
 /// How long the voice model is given to load, on its first render.
@@ -201,6 +216,33 @@ impl App {
             cap_bytes: CLIPS_CAP_BYTES,
             rendering: Arc::new(tokio::sync::Mutex::new(())),
             warming: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            public: Arc::new(config.public.clone()),
+            publisher: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// Start publishing the market clips, where the service was told to.
+    /// Runs beside the service: nothing it does is waited on by a message.
+    pub fn publish(&self) {
+        self.publish_pausing(publish::PAUSES.to_vec());
+    }
+
+    /// As [`App::publish`], with other pauses between tries, for tests.
+    pub fn publish_pausing(&self, pauses: Vec<Duration>) {
+        let Public::On(config) = &*self.public else { return };
+        let mut slot = self.publisher.lock().expect("lock");
+        if slot.is_some() {
+            return;
+        }
+        let publisher = Arc::new(Publisher::new(config.clone(), self.store.clone(), self.http.clone(), self.clock.clone()).with_pauses(pauses));
+        let task = tokio::spawn(publisher.clone().run());
+        *slot = Some((publisher, task.abort_handle()));
+    }
+
+    /// Stop publishing, as stopping the service does. What waits is kept.
+    pub fn stop_publishing(&self) {
+        if let Some((_, task)) = self.publisher.lock().expect("lock").take() {
+            task.abort();
         }
     }
 
@@ -310,6 +352,9 @@ impl App {
         if let Err(e) = self.store.append(draft) {
             eprintln!("could not record message {}: {e}", offer.id);
         }
+        if let Some((publisher, _)) = &*self.publisher.lock().expect("lock") {
+            publisher.wake();
+        }
         self.tidy();
     }
 }
@@ -370,12 +415,33 @@ async fn get_health(Extract(app): Extract<App>) -> Response {
             json!({"state": if ready { "ready" } else { "not_ready" }, "model": m.name})
         }
     };
-    let counts = app.store.counts(day_start_ms((app.clock)()));
+    let today = day_start_ms((app.clock)());
+    let publisher = app.publisher.lock().expect("lock").as_ref().map(|(publisher, _)| publisher.clone());
+    // The state and the counts only: no script, no figure, and never the key.
+    let publishing = match (&*app.public, publisher) {
+        (Public::Off, _) => json!({"state": "off"}),
+        (Public::Refused(why), _) => json!({"state": "not_ready", "why": why}),
+        (Public::On(_), None) => json!({"state": "not_ready", "why": "not started"}),
+        (Public::On(config), Some(publisher)) => {
+            let status = publisher.status();
+            json!({
+                "state": if status.not_ready.is_none() { "ready" } else { "not_ready" },
+                "why": status.not_ready,
+                "channel": config.channel,
+                "dry_run": status.dry_run,
+                "last_published_ms": status.last_published_ms,
+                "waiting": status.waiting,
+                "dropped_today": status.dropped_ms.iter().filter(|at| **at >= today).count(),
+            })
+        }
+    };
+    let counts = app.store.counts(today);
     axum::Json(json!({
         "taking_in": true,
         "last_intake_ms": if last == 0 { None } else { Some(last) },
         "voice_model": voice,
         "language_model": language,
+        "publishing": publishing,
         "today": {
             "unrecognised": counts.unrecognised,
             "failed_renders": counts.failed_renders,

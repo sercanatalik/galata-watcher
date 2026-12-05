@@ -12,8 +12,10 @@ lane rule ──> galata-notify ──> Telegram
                                         └─> language model server (loopback, optional)
 ```
 
-Nothing leaves the Mac: both models are loaded from local folders and their
-servers listen on loopback.
+Nothing leaves the Mac to make a clip: both models are loaded from local
+folders and their servers listen on loopback. The service sends nothing out
+at all unless publishing is turned on, and then only the spoken market clips
+(see [Publishing the market clips](#publishing-the-market-clips)).
 
 ## How each message is spoken
 
@@ -103,3 +105,103 @@ file that does not parse is ignored and the built-in words are used.
 
 Real account, book and strategy names belong in that folder, which is not in
 the repository.
+
+## Publishing the market clips
+
+Off unless asked. Given a public host, `galata-voice` sends the spoken market
+clips out to it, so they can be heard away from the desk. It only ever makes
+outbound requests for this: the service still listens on the tailnet alone.
+
+```text
+galata-voice ──> private feed (tailnet)        every topic, as before
+            └─> publisher ──> public host      spoken market clips only
+```
+
+Turned on with three arguments, all needed:
+
+| Argument | Meaning |
+|---|---|
+| `--public-url URL` | the public host's address |
+| `--public-channel NAME` | the channel to publish under: lower-case letters, digits, hyphens |
+| `--public-key-file PATH` | a file holding the signing key: 64 hex characters, mode 600 |
+| `--public-kinds LIST` | the kinds published; `market_update,price_move` unless given |
+| `--public-dry-run on` | build and log each public entry, and send nothing |
+
+### What is sent, and what never is
+
+An entry is published only when all of these hold:
+
+- its topic is markets, by the entry and by its kind;
+- its kind is on the list (`--public-kinds`);
+- it was spoken and has its clip. A market update that said nothing new is
+  not published.
+
+`--public-kinds` cannot name a kind of risk, book, ops or algos: the service
+then starts, serves the private feed, publishes nothing, and names the kind
+in `/health`. A call level alert belongs to risk and is never published. A
+kind added to the watcher later is not published until it is added to the
+list.
+
+What goes out for an entry is its spoken script, its clip, its kind, its
+topic and its message's time, under a public number and a public identifier.
+The message's text (for a market update, the table of every watched market),
+an alert's fields, and the private feed's number and identifier are not sent.
+
+Public numbers count published entries only, so they show nothing of how
+many private entries there are. The public identifier is a keyed hash of the
+private one.
+
+### Signing
+
+Each upload is one request, `POST {url}/c/{channel}/publish`, with two parts,
+`entry` (JSON) and `clip` (`audio/mp4`), and two headers:
+
+- `x-squawk-time`: when it is sent, in milliseconds since 1970;
+- `x-squawk-signature`: HMAC-SHA256, in hex, with the key, over
+  `{time}\n{sha256 of the entry part, hex}\n{sha256 of the clip part, hex}`.
+
+The key is read from its file and is never logged or shown in `/health`.
+Make one with `openssl rand -hex 32`, write it to the file with mode 600, and
+give the public host the same value.
+
+To rotate it: set the new value on the public host, replace the file, restart
+`galata-voice`. Public identifiers are made with the key, so an entry still
+waiting across a rotation gets a new identifier; the public numbers continue.
+
+### When the public host fails
+
+Publishing happens after an entry is recorded and never delays it: a public
+host that is down, slow or refusing costs the private feed nothing.
+
+A failed upload is tried again after 5 seconds, 15 seconds, then every 60
+seconds, in order of the messages' times. An entry still unpublished an hour
+after its message's time is given up and counted. A repeated upload carries
+the same identifier and number, so the host stores it once.
+
+What has been examined, the last public number and what is waiting are kept
+in `public.json` in the data folder, so a restart neither republishes nor
+skips. The first time publishing is turned on it starts from that moment:
+what was spoken before is not sent.
+
+### Health
+
+`/health` has a `publishing` section: `state` is `off`, `ready` or
+`not_ready` (with `why`), then `last_published_ms`, `waiting` and
+`dropped_today`. It holds no script and no figure.
+
+### Looking before turning it on
+
+```sh
+galata-voice public-preview var/voice/data/entries.jsonl
+```
+
+prints what would be published of the stored entries, one a line, and sends
+nothing. It only reads the file, so it can be run while the service is up.
+`--public-dry-run on` does the same for new entries as they arrive, in the
+service's log, and keeps its own numbering (`public-dry-run.json`).
+
+### Turning it off
+
+Remove the `--public-*` arguments and restart `galata-voice`. Nothing more is
+sent, and what was waiting is not sent later unless publishing is turned on
+again within its hour.
