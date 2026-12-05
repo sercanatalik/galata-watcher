@@ -8,11 +8,14 @@
 - [Alerts and summaries](alerts.md)
 - [Configuration](configuration.md)
 - [The API](api.md)
+- [Voice](voice.md)
+- [The voice API](voice-api.md)
 
 # Running it
 
 - [On a Mac](mac.md)
 - [On a NAS](nas.md)
+- [Voice on a Mac](voice-mac.md)
 
 # Reference
 

@@ -1,0 +1,26 @@
+{
+  "markets": {
+    "BTC": "Bitcoin",
+    "ETH": "Ether",
+    "SOL": "Solana",
+    "HYPE": "Hype",
+    "NVDA": "Nvidia",
+    "AMD": "A M D",
+    "GOOGL": "Google",
+    "MU": "Micron",
+    "BABA": "Alibaba",
+    "GOLD": "gold",
+    "SILVER": "silver",
+    "BRENTOIL": "Brent",
+    "CL": "crude",
+    "SP500": "the S and P",
+    "EUR": "the euro",
+    "JPY": "the yen",
+    "GBP": "sterling"
+  },
+  "books": {
+    "Options": "the options book",
+    "Main": "the main book",
+    "Algo": "the algo book"
+  }
+}
