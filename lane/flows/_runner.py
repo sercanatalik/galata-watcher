@@ -15,6 +15,7 @@ file of its own.
     galata-watcher-poll    alerts     Broken           BadArgument  nothing new
     galata-watcher-stream  done       Broken           BadArgument  nothing to follow
     galata-notify          sent       NotDelivered     BadArgument  —
+    galata-voice-offer     offered    NotOffered       BadArgument  —
     anything else          Broken
 
 ``3`` from the poll is success with nothing to say, not a failure: a quiet
@@ -63,11 +64,20 @@ class NotDelivered(Refused):
     """Exit 1 from galata-notify: Telegram did not take the message after retries."""
 
 
+class NotOffered(Refused):
+    """Exit 1 from galata-voice-offer: the voice service did not take the message."""
+
+
 TABLES = {
     "galata-watcher-poll": {1: Broken, 2: BadArgument},
     "galata-watcher-stream": {1: Broken, 2: BadArgument},
     "galata-notify": {1: NotDelivered, 2: BadArgument},
+    "galata-voice-offer": {1: NotOffered, 2: BadArgument},
 }
+
+# How long the lane waits on an offer to the voice service before it stops
+# the tool. The tool gives up on the service sooner, at its own limit.
+OFFER_SECONDS = 5
 
 
 # Tools whose exit 3 is success with nothing to say.
@@ -109,6 +119,35 @@ def run(tool: str, args: list[str], stdin: str | None = None) -> str:
         return finished.stdout or ""
     said = ((finished.stdout or "") + (finished.stderr or "")).strip()
     raise table.get(code, Broken)(f"{tool} exited {code}\n{said}")
+
+
+def offer(args: list[str], stdin: str | None = None) -> str | None:
+    """Offer the message just sent to Telegram to the voice service too.
+
+    **Voice never costs a Telegram message.** This is called after
+    ``galata-notify`` has returned, it is stopped after ``OFFER_SECONDS``,
+    and it raises nothing: an absent binary, a voice service that is down or
+    slow, a refusal. The tool records each failed offer itself, in the data
+    volume's ``voice/offers.jsonl``. Returns what went wrong, or ``None``.
+    """
+    tool = "galata-voice-offer"
+    try:
+        finished = subprocess.run(
+            [str(binary(tool)), "--data", str(DATA), *args],
+            cwd=str(LANE),
+            env=job_env(),
+            input=stdin,
+            capture_output=True,
+            text=True,
+            timeout=OFFER_SECONDS,
+        )
+    except subprocess.TimeoutExpired:
+        return f"{tool} did not finish in {OFFER_SECONDS}s"
+    except (Refused, OSError) as e:
+        return str(e)
+    if finished.returncode == 0:
+        return None
+    return f"{tool} exited {finished.returncode}: {(finished.stderr or '').strip()}"
 
 
 def alerts(printed: str) -> list[dict]:

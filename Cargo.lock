@@ -352,6 +352,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "galata-voice"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "galata-watcher",
+ "http-body-util",
+ "jiff",
+ "reqwest",
+ "rust_decimal",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tower",
+]
+
+[[package]]
 name = "galata-watcher"
 version = "0.1.0"
 dependencies = [

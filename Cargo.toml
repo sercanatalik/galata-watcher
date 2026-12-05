@@ -6,6 +6,7 @@ members = [
     "crates/galata-watcher-stream",
     "crates/galata-watcher-api",
     "crates/galata-notify",
+    "crates/galata-voice",
 ]
 
 [workspace.package]

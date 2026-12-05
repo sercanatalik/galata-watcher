@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The language model's server (Splash), for galata-voice's summaries:
+  loopback only, at most 24 GB, the model loaded from var/voice/models,
+  nothing fetched. galata-voice runs without it, on its stored phrases.
+  It runs natively, not in a container: the models need the Mac's GPU.
+  A template: launchd/install.sh --voice replaces @ROOT@ with the
+  checkout's path. scripts/run-voice.sh checks every precondition and
+  refuses with a reason in the log; launchd then tries again, no sooner
+  than every 60 seconds.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.galata.watcher.voice.words</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/bin/bash</string>
+    <string>@ROOT@/scripts/run-voice.sh</string>
+    <string>words</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>@ROOT@</string>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>60</integer>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>StandardOutPath</key>
+  <string>@ROOT@/var/logs/voice-words.log</string>
+  <key>StandardErrorPath</key>
+  <string>@ROOT@/var/logs/voice-words.log</string>
+</dict>
+</plist>

@@ -1,0 +1,141 @@
+{
+  "dir.up": ["up", "ahead", "higher by"],
+  "dir.down": ["down", "off", "lower by"],
+  "amount.negligible": ["next to nothing"],
+
+  "late": ["Late report, this happened about {minutes} minutes earlier.", "This one is late: it happened roughly {minutes} minutes ago."],
+  "late.just": ["Late report, this happened earlier.", "This one is late: it happened earlier."],
+
+  "take_profit": [
+    "Take-profit on {market} filled[ on {account}][: {side} {size} at {price}].",
+    "{market} take-profit filled[ on {account}][, {side} {size} at {price}]."
+  ],
+  "stop_loss": [
+    "Stop-loss on {market} filled[ on {account}][: {side} {size} at {price}].",
+    "{market} stop-loss filled[ on {account}][, {side} {size} at {price}]."
+  ],
+  "trigger_unclassified": ["A trigger order on {market} filled[ on {account}][: {side} {size} at {price}]."],
+  "fill_unclassified": ["A fill on {market}[ on {account}][: {side} {size} at {price}]."],
+  "liquidation": [
+    "Liquidation. The {market} {position} was liquidated[ on {account}][: {size} at {price}].",
+    "Liquidation on {market}[, {account}]: the {position} is gone[, {size} at {price}]."
+  ],
+  "liquidation.market": ["Liquidation on {market}[, on {account}]."],
+  "liquidation.account": ["Liquidation on {account}."],
+  "liquidation.bare": ["A position was liquidated."],
+  "near_liquidation": [
+    "{market} is near liquidation[ on {account}][, mark {price}].",
+    "Heads up, the {market} {position} is close to liquidation[ on {account}][, mark {price}]."
+  ],
+  "near_liquidation.detail": [
+    "{market} is {away} from liquidation[ on {account}][, mark {price}].",
+    "Heads up, the {market} {position} is {away} from liquidation[ on {account}][, mark {price}]."
+  ],
+  "near_liquidation.account.detail": [
+    "{account} is near liquidation: maintenance margin is {share} of its value.",
+    "Heads up, {account} is close to liquidation, with maintenance margin at {share} of its value."
+  ],
+  "near_liquidation.account": ["{account} is near liquidation.", "Heads up, {account} is close to liquidation."],
+  "near_liquidation.bare": ["An account is near liquidation."],
+  "level.detail": ["Call level on {market}: it crossed {cross} {price}.", "{market} has crossed {cross} your level at {price}."],
+  "level": ["Call level on {market}: it crossed {price}.", "{market} has crossed your level at {price}."],
+  "price_move.detail": ["Move alert: {market} is {dir} {change}, now {price}.", "{market} is on the move, {dir} {change} to {price}."],
+  "price_move.several.detail": ["Move alert: {moves}.", "Markets on the move: {moves}."],
+  "price_move": ["Move alert on {market}, now {price}.", "{market} is on the move, now at {price}."],
+  "price_move.several": ["Move alert: several markets are moving.", "Several markets are on the move."],
+  "algo_trade": [
+    "Algo trade[ on {account}]: {side} {size} {market} at {price}.",
+    "The algo[ on {account}] {side} {size} {market} at {price}."
+  ],
+  "algo_switch.detail": ["Algo {algo} was switched {state}[ by {by}].", "{algo} has been switched {state}[ by {by}]."],
+  "algo_switch.bare.detail": ["Algo {algo} was switched {state}[ by {by}]."],
+  "move.up": ["up"],
+  "move.down": ["down"],
+  "switch.on": ["on"],
+  "switch.off": ["off"],
+  "cross.above": ["above"],
+  "cross.below": ["below"],
+  "algo_switch": ["An algo on {account} was switched.", "Algo switch on {account}."],
+  "algo_switch.bare": ["An algo was switched."],
+
+  "host_status": ["The hourly host status is in.", "Host status posted."],
+
+  "unrecognised": ["{Kind} arrived and could not be read out."],
+  "kind.take_profit": ["A take-profit alert"],
+  "kind.stop_loss": ["A stop-loss alert"],
+  "kind.trigger_unclassified": ["A trigger alert"],
+  "kind.fill_unclassified": ["A fill alert"],
+  "kind.liquidation": ["A liquidation alert"],
+  "kind.near_liquidation": ["A near-liquidation alert"],
+  "kind.level": ["A call level alert"],
+  "kind.digest": ["A daily digest"],
+  "kind.pnl_summary": ["A P and L summary"],
+  "kind.options_digest": ["An options digest"],
+  "kind.market_update": ["A market update"],
+  "kind.price_move": ["A move alert"],
+  "kind.health_finding": ["A health message"],
+  "kind.health_recovered": ["A health message"],
+  "kind.health_unreadable": ["A health message"],
+  "kind.health_readable": ["A health message"],
+  "kind.host_status": ["A host status"],
+  "kind.host_finding": ["A host message"],
+  "kind.host_recovered": ["A host message"],
+  "kind.algo_trade": ["An algo trade"],
+  "kind.algo_switch": ["An algo switch"],
+
+  "markets.open": ["Quick look at markets.", "Markets check.", "Here's where markets are.", "Market update."],
+  "markets.mood.down": ["It's a red screen.", "Everything worth naming is lower.", "The big moves are all down."],
+  "markets.mood.up": ["It's a green screen.", "Everything worth naming is higher.", "The big moves are all up."],
+  "markets.mood.mixed": ["It's a mixed picture.", "Moves in both directions.", "A split screen."],
+  "markets.leader": [
+    "Biggest mover is {market}, {dir} {change} over twenty-four hours[, trading {price}].",
+    "{market} leads the moves, {dir} {change} on the day[, now at {price}].",
+    "Top of the list is {market}, {dir} {change} in twenty-four hours[, last at {price}]."
+  ],
+  "markets.item": ["{market} {dir} {change}"],
+  "markets.rest": ["After that, {list}.", "Then {list}.", "Behind it, {list}."],
+  "markets.close": ["Nothing else worth a mention right now.", "That's the lot.", ""],
+  "markets.still": ["Markets are quiet: nothing has moved one percent on the day.", "A still day so far, nothing has moved one percent."],
+  "markets.unavailable": ["Market update: the day's changes are not available right now.", "No twenty-four hour changes available for markets at the moment."],
+
+  "pnl.open": ["P and L check.", "Here's the book.", "Book update."],
+  "pnl.total": ["We're {dir} about {amount} on the day.", "The book is {dir} roughly {amount} over twenty-four hours."],
+  "pnl.total.flat": ["We're about flat on the day.", "The book is roughly flat over twenty-four hours."],
+  "pnl.total.none": ["There's no total for the day yet."],
+  "pnl.lead": ["Most of that is {book}, {dir} {amount}.", "{Book} is doing the heavy lifting, {dir} {amount}."],
+  "pnl.drag": ["{Book} is the drag, {dir} {amount}.", "Pulling the other way, {book} is {dir} {amount}."],
+  "pnl.position": ["Biggest swing in the positions is {position}, {dir} {amount}.", "{Position} is the position moving most, {dir} {amount}."],
+  "pnl.risk": ["Gross sits at {gross}, with value at risk around {var}.", "We're running {gross} gross, value at risk about {var}."],
+  "pnl.risk.gross": ["Gross sits at {gross}."],
+  "pnl.risk.stale": ["Those risk figures are {minutes} minutes old."],
+  "pnl.risk.unmeasured.price": ["Heads up, risk isn't being measured right now: there's no price for {market}.", "One thing: no risk numbers at the moment, we're missing a price for {market}."],
+  "pnl.risk.unmeasured": ["Heads up, risk isn't being measured right now: {why}."],
+  "pnl.risk.unavailable": ["Risk figures are unavailable right now."],
+  "pnl.warning": ["One flag on {subject}, worth a look.", "And there's a warning on {subject}."],
+  "pnl.idle": ["P and L check: no positions, and nothing changed over twenty-four hours."],
+
+  "digest.open": ["Daily digest.", "Here's the daily digest.", "Daily round-up."],
+  "digest.holding": ["We're holding {positions} positions across {accounts} accounts.", "{positions} positions open, over {accounts} accounts."],
+  "digest.holding.one_account": ["We're holding {positions} positions on one account.", "{positions} positions open, all on one account."],
+  "digest.holding.one": ["We're holding one position.", "Just one position open."],
+  "digest.none": ["Nothing open.", "No open positions."],
+  "digest.best": ["Best of the day is {position}, {dir} {amount}.", "{Position} did best, {dir} {amount}."],
+  "digest.worst": ["Worst is {position}, {dir} {amount}.", "{Position} hurt most, {dir} {amount}."],
+  "digest.stops.none": ["None of them has a stop-loss.", "Not one has a stop on it."],
+  "digest.stops.some": ["{count} of them have no stop-loss.", "{count} are running without a stop-loss."],
+  "digest.stops.one": ["One of them has no stop-loss."],
+  "digest.stops.all": ["Every position has a stop-loss."],
+  "digest.near": ["Closest to liquidation is {position}, about {percent} percent away.", "Keep an eye on {position}: liquidation is roughly {percent} percent off."],
+  "digest.levels": ["{count} call levels armed.", "There are {count} call levels armed."],
+  "digest.levels.one": ["One call level armed."],
+  "digest.levels.none": ["No call levels armed."],
+  "digest.alerts": ["{count} alerts since the last digest.", "There have been {count} alerts since the last digest."],
+  "digest.alerts.one": ["One alert since the last digest."],
+  "digest.alerts.none": ["No alerts since the last digest."],
+  "digest.undelivered": ["{count} of those were not delivered."],
+
+  "side.buy": ["bought"],
+  "side.sell": ["sold"],
+  "position.long": ["long"],
+  "position.short": ["short"]
+}

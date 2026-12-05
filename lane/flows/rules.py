@@ -15,9 +15,17 @@
   without touching the network.
 
 Both liveness messages go to the ``ops`` topic.
+
+**Each message is then offered to the voice service** (``galata-voice-offer``),
+after ``galata-notify`` has returned and whatever it returned: the alert as it
+was printed, or the same liveness word. The offer is a step of its own that
+raises nothing, so it cannot delay, change or prevent the Telegram message;
+where no voice service is configured the tool does nothing.
 """
 
 from __future__ import annotations
+
+import json
 
 from cereyan import events
 
@@ -32,16 +40,25 @@ OPS = ["--topic", "ops"]
 def send_alert(event, run):
     alert = event["payload"]
     topic = ["--topic", alert["topic"]] if alert.get("topic") else []
-    if alert.get("html"):
-        return _runner.run("galata-notify", ["--alert-id", alert["id"], "--html", *topic], stdin=alert["html"])
-    return _runner.run("galata-notify", ["--alert-id", alert["id"], *topic], stdin=alert["text"])
+    try:
+        if alert.get("html"):
+            return _runner.run("galata-notify", ["--alert-id", alert["id"], "--html", *topic], stdin=alert["html"])
+        return _runner.run("galata-notify", ["--alert-id", alert["id"], *topic], stdin=alert["text"])
+    finally:
+        _runner.offer(["--alert"], stdin=json.dumps(alert))
 
 
 @APP.rule(on=events.run.failed, flow=WATCH, after_consecutive=3)
 def watcher_broken(event, run):
-    return _runner.run("galata-notify", ["--liveness", "broken", *OPS])
+    try:
+        return _runner.run("galata-notify", ["--liveness", "broken", *OPS])
+    finally:
+        _runner.offer(["--liveness", "broken"])
 
 
 @APP.rule(on=events.run.completed, flow=WATCH)
 def watcher_ok(event, run):
-    return _runner.run("galata-notify", ["--liveness", "ok", *OPS])
+    try:
+        return _runner.run("galata-notify", ["--liveness", "ok", *OPS])
+    finally:
+        _runner.offer(["--liveness", "ok"])

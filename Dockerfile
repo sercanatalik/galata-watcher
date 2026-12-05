@@ -1,4 +1,6 @@
-# galata-watcher: the four binaries and the cereyan lane, in one image.
+# galata-watcher: the four binaries, the voice offer and the cereyan lane, in
+# one image. (The voice service itself runs on the host, where the voice
+# model is; only the tool that offers it a message is here.)
 #
 #   docker buildx build --platform linux/amd64,linux/arm64 -t galata-watcher .
 #
@@ -12,9 +14,11 @@ COPY rust-toolchain.toml Cargo.toml Cargo.lock ./
 COPY crates ./crates
 RUN cargo build --release --locked \
         -p galata-watcher-poll -p galata-watcher-stream -p galata-watcher-api -p galata-notify \
+ && cargo build --release --locked -p galata-voice --bin galata-voice-offer \
  && mkdir /out \
  && cp target/release/galata-watcher-poll target/release/galata-watcher-stream \
-       target/release/galata-watcher-api target/release/galata-notify /out/
+       target/release/galata-watcher-api target/release/galata-notify \
+       target/release/galata-voice-offer /out/
 
 FROM python:3.12-slim-bookworm
 COPY --from=ghcr.io/astral-sh/uv:0.13.8 /uv /usr/local/bin/uv

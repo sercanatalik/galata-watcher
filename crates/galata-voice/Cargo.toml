@@ -1,0 +1,21 @@
+[package]
+name = "galata-voice"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+version.workspace = true
+
+[dependencies]
+axum = { version = "0.8.9", default-features = false, features = ["json", "query", "tokio", "http1"] }
+galata-watcher.workspace = true
+rust_decimal.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio = { workspace = true, features = ["net", "sync", "signal", "time", "fs", "process"] }
+jiff = { version = "1.0.1", features = ["tzdb-bundle-always"] }
+
+[dev-dependencies]
+http-body-util = "0.1.5"
+tempfile.workspace = true
+tower = { version = "0.5.3", features = ["util"] }

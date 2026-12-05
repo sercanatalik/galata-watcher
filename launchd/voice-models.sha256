@@ -1,0 +1,6 @@
+5abb01e2403b072bf03d04fde160443e209d7a0dad49a423be15196b9b43c17f  Kokoro-82M-bf16/config.json
+4e9ecdf03b8b6cf906070390237feda473dc13327cb8d56a43deaa374c02acd8  Kokoro-82M-bf16/kokoro-v1_0.safetensors
+8878a75a6661305849eeb1d6293a7177250193616e161b4c3100636434dfe69f  Kokoro-82M-bf16/voices/bf_emma.safetensors
+78fcedcf93c5d1bfe83e225513b71392bb52259be0eaa5f8899c856a2e5834ae  inkling-2-mini/Inkling-2-Mini-UD-Q4_K_M.gguf
+d094e435eb939e01fca6297f637c5af35e3da4b552f8e1ab0a181cd278a1cefa  inkling-2-mini/draft/config.json
+217980ab00d116693fa5946df7bbfd967caf5fac1f529afd541fbd470ddb54ee  inkling-2-mini/draft/model.safetensors
