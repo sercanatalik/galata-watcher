@@ -87,6 +87,7 @@
   "kind.host_finding": ["A host message"],
   "kind.host_recovered": ["A host message"],
   "kind.algo_trade": ["An algo trade"],
+  "kind.algo_book": ["An algo book update"],
   "kind.algo_switch": ["An algo switch"],
 
   "markets.open": ["Quick look at markets.", "Markets check.", "Here's where markets are.", "Market update."],

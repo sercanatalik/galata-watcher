@@ -29,7 +29,7 @@ const HOUR: u64 = 60 * 60 * 1000;
 const KEY: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 const OTHER_KEY: &str = "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100";
 
-const ALL_KINDS: [Kind; 21] = [
+const ALL_KINDS: [Kind; 22] = [
     Kind::TakeProfit,
     Kind::StopLoss,
     Kind::TriggerUnclassified,
@@ -51,6 +51,7 @@ const ALL_KINDS: [Kind; 21] = [
     Kind::HostRecovered,
     Kind::AlgoTrade,
     Kind::AlgoSwitch,
+    Kind::AlgoBook,
 ];
 
 // ------------------------------------------------------------- stand-ins

@@ -134,6 +134,11 @@ impl Scripter {
                 Err(why) => unreadable(why, &mut rng),
             };
         }
+        // The algo book update is read, never heard (`add-algo-book-update`):
+        // kept with no script, and not a message the rules failed to read.
+        if kind == Kind::AlgoBook {
+            return Scripted { text: String::new(), wording: Wording::Phrases, speak: false };
+        }
         let plan: Result<Plan, Unrecognised> = match kind {
             Kind::MarketUpdate => markets::plan(text, movers, &words, &mut rng),
             Kind::PnlSummary => pnl::plan(text, &words, &mut rng),

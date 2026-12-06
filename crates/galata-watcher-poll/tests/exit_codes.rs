@@ -162,7 +162,7 @@ async fn a_due_summary_prints_one_alert_and_exits_0_then_3() {
 
 #[test]
 fn two_modes_together_exit_2() {
-    for modes in [["--digest", "--pnl"], ["--pnl", "--markets"], ["--digest", "--markets"], ["--markets", "--moves"], ["--moves", "--services"], ["--services", "--host"], ["--pnl", "--options"], ["--options", "--host"]] {
+    for modes in [["--digest", "--pnl"], ["--pnl", "--markets"], ["--digest", "--markets"], ["--markets", "--moves"], ["--moves", "--services"], ["--services", "--host"], ["--pnl", "--options"], ["--options", "--host"], ["--pnl", "--algos"], ["--algos", "--host"]] {
         let out = Command::new(env!("CARGO_BIN_EXE_galata-watcher-poll"))
             .args(["--data", "/nonexistent"])
             .args(modes)
@@ -183,6 +183,63 @@ async fn the_options_digest_switched_off_exits_3() {
     let dir = data(&url, json!({"options_digest": false}));
     assert_eq!(poll(&dir, &["--options"]), (3, String::new()));
     assert!(!dir.path().join("options.json").exists());
+}
+
+/// galata-markets holding one algo, `a1`, on its paper account, having made
+/// 12 today (`add-algo-book-update`). Every name and figure is invented.
+async fn markets_for_an_algo_book() -> (Shared, String) {
+    let (held, url) = markets().await;
+    {
+        let mut h = held.lock().unwrap();
+        h.algos = Some(vec![json!({"name": "a1", "alias": "p1", "enabled": true})]);
+        let row = |total: &str| vec![json!({"strategy": "a1", "total": total, "exposure": {}, "unvalued": []})];
+        h.strategies.insert("paper/p1".into(), [("24h", "12"), ("30d", "40"), ("all", "55")].into_iter().map(|(p, t)| (p.to_string(), row(t))).collect());
+    }
+    (held, url)
+}
+
+fn algos_topic(zone: &str) -> Value {
+    json!({"digest": {"time": "07:00", "zone": zone}, "telegram_topics": {"algos": 77}})
+}
+
+/// As for the summary, exit 0 needs the wall clock inside an hour's first
+/// ten minutes; outside them the run must exit 3. The 0 path is covered
+/// with a clock by galata-watcher's `tests/algo_book.rs`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_due_algo_book_update_prints_one_alert_and_exits_0_then_3() {
+    let (_held, url) = markets_for_an_algo_book().await;
+    let dir = data(&url, algos_topic("Etc/GMT"));
+    let minute = now_ms() / 60_000 % 60;
+    if minute == 9 {
+        return; // the grace ends within this minute: either outcome is right
+    }
+    let (code, out) = poll(&dir, &["--algos"]);
+    if minute > 9 {
+        assert_eq!((code, out.as_str()), (3, ""), "past the hour's grace");
+        assert!(!dir.path().join("algo-book.json").exists());
+        return;
+    }
+    assert_eq!(code, 0);
+    let line: Value = serde_json::from_str(out.trim()).unwrap();
+    assert_eq!((line["kind"].as_str(), line["topic"].as_str()), (Some("algo_book"), Some("algos")));
+    assert!(line["id"].as_str().unwrap().starts_with("algo-book-"));
+    let text = line["text"].as_str().unwrap();
+    assert!(text.contains("24h 30D All\nPaper +12 +40 +55\n a1 +12 +40 +55\n"), "{text}");
+    assert_eq!(poll(&dir, &["--algos"]), (3, String::new()), "once per hour");
+}
+
+/// Switched off, or with no algos topic, the update is quiet whatever the
+/// hour: exit 3, nothing printed, nothing kept.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_algo_book_update_switched_off_or_without_its_topic_exits_3() {
+    let (_held, url) = markets_for_an_algo_book().await;
+    let mut off = algos_topic("Etc/GMT");
+    off["algo_book"] = json!(false);
+    for config in [off, json!({"digest": {"time": "07:00", "zone": "Etc/GMT"}})] {
+        let dir = data(&url, config);
+        assert_eq!(poll(&dir, &["--algos"]), (3, String::new()));
+        assert!(!dir.path().join("algo-book.json").exists());
+    }
 }
 
 async fn markets_for_an_update() -> (Shared, String) {
