@@ -33,8 +33,7 @@ at all unless publishing is turned on, and then only the spoken market clips
 A PnL summary always opens with the rules' own sentence naming the period
 ("P and L over twenty-four hours"), whichever way the rest is worded. The
 model is told the day is over: it says a book is down or up by its figure,
-total first, and a continuing tense ("is falling") is refused. A book the
-summary notes as a value change is said to be one when it is named, and a
+total first, and a continuing tense ("is falling") is refused. A
 risk note names the market it is about ("no daily history for Solana").
 
 Five alerts keep part of what happened only in their one line of text, and

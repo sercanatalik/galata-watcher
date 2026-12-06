@@ -107,7 +107,6 @@
   "pnl.open": ["P and L over twenty-four hours.", "Here's the book over the last twenty-four hours.", "Book update, twenty-four hours."],
   "pnl.total": ["We're {dir} about {amount}.", "The book is {dir} roughly {amount}."],
   "pnl.total.flat": ["We're about flat.", "The book is roughly flat."],
-  "pnl.by_value": ["{Book}'s figure is a change in value, not P and L.", "Note that {book} is measured by change in value."],
   "pnl.risk.unmeasured.history": ["Heads up, risk isn't being measured right now: there's no daily history for {market}.", "One thing: no risk numbers at the moment, {market} has no daily history."],
   "pnl.risk.unmeasured.for": ["Heads up, risk isn't being measured right now, because of {market}: {why}."],
   "pnl.total.none": ["There's no total for the day yet."],

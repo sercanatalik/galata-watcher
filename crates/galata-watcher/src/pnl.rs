@@ -6,7 +6,7 @@
 //!
 //! **Each account's windows** (`pnl-summary`, design D7): Hyperliquid's as
 //! the venue states them; Derive's as the change in the subaccount's
-//! recorded value over each window, labelled a value change. All from
+//! recorded value over each window. All from
 //! galata-markets' history of the account's `pnl_history`.
 //!
 //! The lane asks at :00, :15, :30 and :45. A summary is due when the
@@ -313,8 +313,7 @@ pub fn figures(d: Decimal, n: u32) -> Decimal {
 ///
 /// `windows` are each account's, in the order watched. Accounts that are
 /// idle ([`Windows::is_idle`]) are left out; the rest are one grid, a row
-/// each, and the accounts whose windows are value changes are named under
-/// it. `pnl` is each position's 24-hour PNL by [`daypnl::key`]; a position
+/// each. `pnl` is each position's 24-hour PNL by [`daypnl::key`]; a position
 /// missing from it reads `n/a`. Positions are grouped under their account's
 /// name, and an account's group ends with a "closed / other" row when every
 /// position in it has a figure: what the 24h window holds that open
@@ -398,10 +397,6 @@ pub fn message_full(
         rows.extend(shown.iter().map(|(a, w)| row(display.of(a), w)));
         rows.extend(algos.iter().map(|(name, w, _)| row(name, w)));
         m = m.table_fit(rows, &[Align::Left, Align::Right, Align::Right, Align::Right], 1, name_fit);
-        let changes: Vec<&str> = shown.iter().filter(|(_, w)| w.value_change).map(|(a, _)| display.of(a)).collect();
-        if !changes.is_empty() {
-            m = m.line(vec![words(format!("Value change: {}", changes.join(", ")))]);
-        }
         if !algos.is_empty() {
             m = m.line(vec![words("Algos: since last reset.")]);
         }
@@ -819,7 +814,7 @@ mod tests {
         let emptied = (AccountRef::new("derive-xyz", "sub_c"), Windows { day: Some(d("-500")), value_change: true, ..Windows::default() });
         let t = text("14:30", &[(acct(), windows("1", "2", "3")), never_funded.clone(), idle, emptied], &[], &HashMap::new(), &[]);
         assert!(!t.contains("sub_a") && !t.contains("sub_b"), "{t}");
-        assert!(t.contains("sub_c -$500 n/a n/a") && t.contains("Value change: sub_c"), "{t}");
+        assert!(t.contains("sub_c -$500 n/a n/a") && !t.contains("alue change"), "{t}");
         let t = text("14:30", std::slice::from_ref(&never_funded), &[], &HashMap::new(), &[]);
         assert_eq!(t, "PnL summary, 14:30\nNo account has positions or a change over 24 hours.\nNo open positions.");
     }
@@ -1079,7 +1074,6 @@ mod tests {
         let m = message_named("14:30", &w, &[held], &HashMap::new(), &[], &HashMap::new(), &display);
         let t = m.plain();
         assert!(t.contains("\nvol <book> +$4 +$5 +$6\n"), "the grid row: {t}");
-        assert!(t.contains("Value change: vol <book>"), "{t}");
         assert!(t.contains("Open positions ($):\nΔ 24h\nvol <book>\n ETH"), "the group: {t}");
         assert!(!t.contains("purse_s3"), "{t}");
         assert!(m.html().contains("vol &lt;book&gt;") && !m.html().contains("vol <book>"), "escaped: {}", m.html());
@@ -1160,7 +1154,8 @@ mod tests {
         assert_eq!((w.day, w.month, w.all_time), (Some(d("450")), Some(d("1450")), Some(d("1450"))));
         let derive = (AccountRef::new("derive-xyz", "purse_s3"), w);
         let t = text("14:30", std::slice::from_ref(&derive), &[], &HashMap::new(), &[]);
-        assert!(t.starts_with("PnL summary, 14:30\n24h 30D All\npurse_s3 +$450 +$1,450 +$1,450\nValue change: purse_s3\n"), "{t}");
+        assert!(t.starts_with("PnL summary, 14:30\n24h 30D All\npurse_s3 +$450 +$1,450 +$1,450\n"), "{t}");
+        assert!(!t.contains("alue change"), "not labelled: {t}");
         // A subaccount newer than the window has none for it.
         let young = Windows::value_changes(&[point("3600", now - 60_000, None, Some("9450"))], now);
         assert_eq!((young.day, young.month, young.all_time), (None, None, Some(Decimal::ZERO)));
@@ -1187,7 +1182,6 @@ mod tests {
         assert_eq!(
             t,
             "PnL summary, 14:30\n24h 30D All\nacct +$1,235 -$4,102 +$18.9k\npurse_s3 +$450 +$1,450 +$1,450\n\
-             Value change: purse_s3\n\
              Open positions ($):\nΔ 24h\nacct\n BTC +50 +912\n closed / other +323\npurse_s3\n ETH +100 n/a"
         );
     }

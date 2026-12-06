@@ -97,8 +97,8 @@ open position's dollar risk (`Δ`) and 24-hour PnL, a `closed / other` line
 that makes the positions add up to the 24h figure, and the last three trades as a reminder of what was
 done. A Hyperliquid account's windows are the venue's own (perps, spot and
 vaults). A Derive subaccount's are the change in its recorded value over each
-window, labelled a value change: a deposit or withdrawal in the window moves
-it too. With more than one account, each account's windows come under its
+window: a deposit or withdrawal in the window moves it too, and the summary
+does not label it. With more than one account, each account's windows come under its
 alias. Each registered algo has a row of its own after the accounts: its
 paper account's PnL since its last reset, as its positions are marked now,
 less the PnL at each window's start (a window older than the reset counts
