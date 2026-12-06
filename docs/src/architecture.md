@@ -119,6 +119,9 @@ needs no token: galata-markets is on the tailnet only.
   expiry, or the record judge's own findings are each sent when they first
   appear, and once more when they clear. What was said is kept in
   `services.json`, so a restart says nothing twice.
+- **A finding of kind `adopted` is said once and never recovered.** It states
+  a position on an algo account taken as the hand's; health lowers no state
+  for it. `services.json` marks it a note, so its going is silent.
 - **An unanswered galata-markets is counted.** After three asks in a row it
   is said once, and once again when it answers. Meanwhile nothing is alerted
   or recovered. It is not the watcher's own "broken", which is about the
