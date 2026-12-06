@@ -59,6 +59,17 @@ def an_alert_is_sent_to_the_topic_it_carries(tools):
     assert sent == [["--alert-id", "liq-1", "--topic", "risk"], ["--alert-id", "pnl-1", "--html", "--topic", "book"]]
 
 
+def a_standing_alert_names_its_key_and_number(tools):
+    tools.acts("galata-watcher-poll", (0, f"{alert_line('algo-1', 'algo_trade', html='<b>a1</b>', topic='algos', standing={'key': 'algo/a1', 'seq': 7})}|"
+                                          f"{alert_line('sl-1', topic='risk')}"))
+    assert watch_the_account() == "2 alert(s)"
+    sent = [c["argv"][2:] for c in tools.calls("galata-notify") if "--alert-id" in c["argv"]]
+    assert sent == [
+        ["--alert-id", "algo-1", "--html", "--topic", "algos", "--standing", "algo/a1", "--standing-seq", "7"],
+        ["--alert-id", "sl-1", "--topic", "risk"],
+    ]
+
+
 def an_alert_without_a_topic_is_sent_without_one(tools):
     tools.acts("galata-watcher-poll", (0, alert_line("sl-1")))
     watch_the_account()

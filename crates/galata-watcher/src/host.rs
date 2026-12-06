@@ -213,6 +213,7 @@ fn host_alert(id: String, kind: Kind, now_ms: u64, message: &Message) -> Alert {
         text: String::new(),
         html: None,
         account: None,
+        standing: None,
     }
     .with_message(message)
 }

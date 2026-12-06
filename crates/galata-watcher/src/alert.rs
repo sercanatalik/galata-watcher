@@ -6,6 +6,8 @@
 //! else reaches it: no account value, balance, address, key or token, because
 //! nothing else is passed in.
 
+use std::collections::BTreeMap;
+
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
@@ -169,6 +171,19 @@ pub struct Alert {
     /// galata-markets. Never an address.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub account: Option<String>,
+    /// For a message that stands and is edited in place rather than posted
+    /// anew (`edit-algo-position-message`): its key and its place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standing: Option<StandingKey>,
+}
+
+/// What makes an alert's message a standing one: the key galata-notify
+/// remembers its message under, and the order in which the stream made it,
+/// so an older one never replaces a newer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StandingKey {
+    pub key: String,
+    pub seq: u64,
 }
 
 impl Alert {
@@ -364,6 +379,85 @@ pub fn algo_trade_message(
     m
 }
 
+/// One paper algo's positions and last trade, as its fills state them
+/// (`edit-algo-position-message`): what its standing message says. Kept in
+/// the stream's saved state, so a restart keeps the whole picture.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AlgoBook {
+    /// By market. A position that came to zero is removed.
+    #[serde(default)]
+    pub positions: BTreeMap<String, AlgoPosition>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last: Option<AlgoLastTrade>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct AlgoPosition {
+    /// The venue the instrument trades on, where the fills state it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub venue: Option<String>,
+    /// Signed. `None`: traded, but no fill has stated where it stands.
+    #[serde(default, with = "opt_dec", skip_serializing_if = "Option::is_none")]
+    pub size: Option<Decimal>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AlgoLastTrade {
+    pub market: String,
+    pub side: Side,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub size: Decimal,
+    #[serde(with = "rust_decimal::serde::str")]
+    pub price: Decimal,
+    pub event_ms: u64,
+    #[serde(default)]
+    pub late: bool,
+}
+
+/// At most this many markets are listed in a standing message, so it stays
+/// well inside Telegram's 4,096 characters.
+pub const STANDING_MARKETS: usize = 40;
+
+/// **A paper algo's standing message** (`edit-algo-position-message`):
+///
+/// ```text
+/// 🤖 a1
+/// HYPE (hyperliquid) 15.61
+/// ETH -0.5
+/// last: sold 0.5 ETH at 3,400 · 2026-12-06 09:41 UTC
+/// ```
+///
+/// or `🤖 a1 flat` above the last trade.
+pub fn algo_standing_message(algo: &str, book: &AlgoBook) -> Message {
+    let mut first = vec![bold(algo.to_string())];
+    if book.positions.is_empty() {
+        first.push(text(" flat"));
+    }
+    let mut m = Message::new().icon("🤖").line(first);
+    for (market, p) in book.positions.iter().take(STANDING_MARKETS) {
+        let on = p.venue.as_deref().map(|v| format!(" ({v})")).unwrap_or_default();
+        let size = p.size.map(amount).unwrap_or_else(|| "?".to_string());
+        m = m.line(vec![text(format!("{market}{on} ")), code(size)]);
+    }
+    if book.positions.len() > STANDING_MARKETS {
+        m = m.line(vec![italic(format!("… and {} more", book.positions.len() - STANDING_MARKETS))]);
+    }
+    if let Some(t) = &book.last {
+        m = m.line(with_late(
+            t.late,
+            t.event_ms,
+            vec![
+                text(format!("last: {} ", t.side.past())),
+                code(amount(t.size)),
+                text(format!(" {} at ", t.market)),
+                code(amount(t.price)),
+                text(format!(" · {}", utc(t.event_ms))),
+            ],
+        ));
+    }
+    m
+}
+
 /// **An algo enabled or disabled**: `🤖 a1 disabled by controlboard`.
 pub fn algo_switch_message(algo: &str, enabled: bool, by: &str) -> Message {
     let (state, icon) = if enabled { ("enabled", "▶️") } else { ("disabled", "⏸️") };
@@ -492,6 +586,59 @@ pub fn level_text(market: &str, word: &str, price: Decimal, note: Option<&str>) 
 mod tests {
     use super::*;
 
+    fn book(markets: &[(&str, Option<&str>, Option<&str>)]) -> AlgoBook {
+        AlgoBook {
+            positions: markets
+                .iter()
+                .map(|(m, v, s)| ((*m).to_string(), AlgoPosition { venue: v.map(str::to_string), size: s.map(|s| s.parse().unwrap()) }))
+                .collect(),
+            last: Some(AlgoLastTrade {
+                market: "ETH".into(),
+                side: Side::Sell,
+                size: "0.5".parse().unwrap(),
+                price: "3400".parse().unwrap(),
+                event_ms: 1_796_550_060_000,
+                late: false,
+            }),
+        }
+    }
+
+    #[test]
+    fn a_standing_message_lists_positions_then_the_last_trade() {
+        let m = algo_standing_message("a1", &book(&[("HYPE", Some("hyperliquid"), Some("15.61")), ("ETH", None, Some("-0.5")), ("SOL", None, None)]));
+        assert_eq!(
+            m.plain(),
+            "a1\nETH -0.5\nHYPE (hyperliquid) 15.61\nSOL ?\nlast: sold 0.5 ETH at 3,400 · 2026-12-06 09:41 UTC"
+        );
+        assert!(m.html().contains("<b>a1</b>"));
+    }
+
+    #[test]
+    fn a_standing_message_with_nothing_held_says_flat() {
+        assert_eq!(algo_standing_message("a1", &book(&[])).plain(), "a1 flat\nlast: sold 0.5 ETH at 3,400 · 2026-12-06 09:41 UTC");
+        let mut b = book(&[]);
+        b.last.as_mut().unwrap().late = true;
+        assert!(algo_standing_message("a1", &b).plain().contains("[late: happened 2026-12-06 09:41 UTC]"));
+    }
+
+    #[test]
+    fn a_standing_message_lists_at_most_forty_markets() {
+        let names: Vec<String> = (0..45).map(|i| format!("M{i:02}")).collect();
+        let markets: Vec<(&str, Option<&str>, Option<&str>)> = names.iter().map(|n| (n.as_str(), Some("hyperliquid"), Some("1"))).collect();
+        let text = algo_standing_message("a1", &book(&markets)).plain();
+        assert_eq!(text.lines().filter(|l| l.starts_with('M')).count(), STANDING_MARKETS);
+        assert!(text.contains("… and 5 more"));
+        assert!(text.len() < 4096);
+    }
+
+    #[test]
+    fn a_standing_message_states_no_balance_value_or_address() {
+        let text = algo_standing_message("a1", &book(&[("HYPE", Some("hyperliquid"), Some("15.61"))])).plain();
+        for word in ["balance", "value", "equity", "0x", "$"] {
+            assert!(!text.contains(word), "{word} in {text}");
+        }
+    }
+
     #[test]
     fn algo_messages_go_to_the_algos_topic_and_say_what_was_traded() {
         assert_eq!(Kind::AlgoTrade.topic(), Topic::Algos);
@@ -552,6 +699,7 @@ mod tests {
             text: "BTC liquidated".into(),
             html: None,
             account: None,
+            standing: None,
         };
         let line = a.line();
         assert_eq!(line["topic"], "risk");

@@ -505,6 +505,7 @@ fn digest_alert(id: String, now_ms: u64, message: &Message) -> Alert {
         text: String::new(),
         html: None,
         account: None,
+        standing: None,
     }
     .with_message(message)
 }

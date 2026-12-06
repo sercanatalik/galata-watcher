@@ -28,6 +28,18 @@
 //! sets it. `--liveness ok` sends "recovered" only when the flag is present,
 //! then clears it; without the flag it returns at once, touching no network.
 //!
+//! With `--standing KEY --standing-seq N` the message is a standing one
+//! (`edit-algo-position-message`): it replaces, by `editMessageText`, the
+//! text of the message last delivered under `KEY`, when that one was sent to
+//! the chat and thread the message is routed to now. Otherwise, and when the
+//! edit is refused because the message is gone or cannot be edited, it is
+//! posted, and the message Telegram returns is remembered under `KEY` in
+//! `notify/standing.json`. An edit Telegram answers as unchanged counts as
+//! delivered. A message whose `N` is older than the one remembered is not
+//! sent: a later one already stands. One lock, `notify/standing.lock`, is held
+//! from reading the memory to writing it, so two messages under one key
+//! never both post.
+//!
 //! Exit codes: 0 sent, or nothing to send; 1 not delivered after retries;
 //! 2 bad argument, configuration or token file.
 //!
@@ -62,9 +74,11 @@ struct Args {
     token_file: PathBuf,
     api_base: String,
     backoff: Duration,
+    /// The standing key and the message's place in the alert stream.
+    standing: Option<(String, u64)>,
 }
 
-const USAGE: &str = "usage: galata-notify --data DIR (--alert-id ID [--html] < message | --liveness broken|ok) [--topic NAME] [--token-file PATH]";
+const USAGE: &str = "usage: galata-notify --data DIR (--alert-id ID [--html] [--standing KEY --standing-seq N] < message | --liveness broken|ok) [--topic NAME] [--token-file PATH]";
 
 fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut data = None;
@@ -75,6 +89,8 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut token_file = PathBuf::from(TOKEN_FILE);
     let mut api_base = TELEGRAM.to_string();
     let mut backoff = Duration::from_secs(1);
+    let mut standing = None;
+    let mut standing_seq = None;
     let mut it = args;
     while let Some(a) = it.next() {
         let mut value = |name: &str| it.next().ok_or(format!("{name} needs a value"));
@@ -84,6 +100,10 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--liveness" => liveness = Some(value("--liveness")?),
             "--html" => html = true,
             "--topic" => topic = Some(value("--topic")?),
+            "--standing" => standing = Some(value("--standing")?),
+            "--standing-seq" => {
+                standing_seq = Some(value("--standing-seq")?.parse::<u64>().map_err(|_| "--standing-seq takes a whole number")?)
+            }
             "--token-file" => token_file = PathBuf::from(value("--token-file")?),
             "--api-base" => api_base = value("--api-base")?,
             "--backoff-ms" => {
@@ -104,6 +124,12 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
     if html && !matches!(mode, Mode::Alert(_)) {
         return Err("--html goes with --alert-id".into());
     }
+    let standing = match (standing, standing_seq) {
+        (None, None) => None,
+        (Some(k), Some(n)) if matches!(mode, Mode::Alert(_)) && !k.trim().is_empty() => Some((k, n)),
+        (Some(_), Some(_)) => return Err("--standing goes with --alert-id, and names a key".into()),
+        _ => return Err("--standing and --standing-seq go together".into()),
+    };
     Ok(Args {
         data: data.ok_or("--data is required")?,
         mode,
@@ -112,6 +138,7 @@ fn parse_args(args: impl Iterator<Item = String>) -> Result<Args, String> {
         token_file,
         api_base,
         backoff,
+        standing,
     })
 }
 
@@ -132,6 +159,39 @@ struct Delivery<'a> {
     /// Telegram refused the topic's thread and it was sent to General.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     fell_back: bool,
+    /// A standing message's earlier one was edited, not a new one posted.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    edited: bool,
+    /// Why nothing was sent, for a message that counts as delivered without
+    /// a send: `older`, a later standing message already stands.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    skipped: Option<&'a str>,
+}
+
+/// The message last delivered under one standing key.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Standing {
+    chat: String,
+    /// Absent: General.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    thread: Option<u64>,
+    message_id: i64,
+    seq: u64,
+}
+
+type Standings = std::collections::BTreeMap<String, Standing>;
+
+fn read_standings(dir: &Path) -> Standings {
+    fs::read(dir.join("standing.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+/// Written whole and renamed into place, so a crash leaves the old file.
+fn write_standings(dir: &Path, s: &Standings) -> std::io::Result<()> {
+    let tmp = dir.join("standing.json.tmp");
+    let mut f = fs::File::create(&tmp)?;
+    f.write_all(serde_json::to_string_pretty(s)?.as_bytes())?;
+    f.sync_all()?;
+    fs::rename(tmp, dir.join("standing.json"))
 }
 
 #[derive(Deserialize)]
@@ -223,7 +283,7 @@ async fn send_once(
     thread: Option<u64>,
     text: &str,
     html: bool,
-) -> Result<(), String> {
+) -> Result<Option<i64>, String> {
     let url = format!("{base}/bot{token}/sendMessage");
     let mut body = json!({ "chat_id": chat, "text": text, "disable_web_page_preview": true });
     if html {
@@ -238,10 +298,15 @@ async fn send_once(
         .send()
         .await
         .map_err(|e| describe(&e))?;
+    answer(response, token).await.map(|body| body["result"]["message_id"].as_i64())
+}
+
+/// Telegram's answer: its body when it says ok, else the reason in words.
+async fn answer(response: reqwest::Response, token: &str) -> Result<serde_json::Value, String> {
     let status = response.status().as_u16();
     let body: serde_json::Value = response.json().await.unwrap_or_default();
     if status == 200 && body["ok"] == true {
-        Ok(())
+        Ok(body)
     } else {
         let why = body["description"].as_str().unwrap_or("no description");
         // Telegram's description never echoes the token, but be certain.
@@ -249,18 +314,86 @@ async fn send_once(
     }
 }
 
+/// Replace the text of a message already sent.
+async fn edit_once(
+    client: &reqwest::Client,
+    base: &str,
+    token: &str,
+    chat: &str,
+    message_id: i64,
+    text: &str,
+    html: bool,
+) -> Result<(), String> {
+    let url = format!("{base}/bot{token}/editMessageText");
+    let mut body = json!({ "chat_id": chat, "message_id": message_id, "text": text, "disable_web_page_preview": true });
+    if html {
+        body["parse_mode"] = json!("HTML");
+    }
+    let response = client.post(url).json(&body).send().await.map_err(|e| describe(&e))?;
+    answer(response, token).await.map(|_| ())
+}
+
+/// Telegram's words for an edit that would change nothing.
+const NOT_MODIFIED: &str = "message is not modified";
+
+/// What an edit came to.
+enum Edit {
+    /// Edited, or unchanged.
+    Done,
+    /// Refused for good (gone, cannot be edited): post instead.
+    Refused,
+    /// Not delivered after the retries.
+    Failed(String),
+}
+
+/// Edit with the same retries and plain-text fallback as a post. Any 400
+/// other than unreadable formatting means this message cannot be edited.
+async fn edit(args: &Args, token: &str, chat: &str, message_id: i64, text: &str) -> Edit {
+    let mut html = args.html;
+    let mut text = text.to_string();
+    let Ok(client) = reqwest::Client::builder().timeout(Duration::from_secs(10)).build() else {
+        return Edit::Failed("the HTTP client could not be built".to_string());
+    };
+    let mut last = String::new();
+    for attempt in 0..=RETRIES {
+        if attempt > 0 {
+            tokio::time::sleep(args.backoff * 2u32.pow(attempt - 1)).await;
+        }
+        loop {
+            match edit_once(&client, &args.api_base, token, chat, message_id, &text, html).await {
+                Ok(()) => return Edit::Done,
+                Err(e) if e.contains(NOT_MODIFIED) => return Edit::Done,
+                Err(e) if html && e.contains(UNPARSABLE) => {
+                    html = false;
+                    text = strip_html(&text);
+                }
+                Err(e) if e.starts_with("Telegram answered 400") => return Edit::Refused,
+                Err(e) => {
+                    last = e;
+                    break;
+                }
+            }
+        }
+    }
+    Edit::Failed(last)
+}
+
 /// Where a message ended up: the thread it was last sent to (`None`:
 /// General) and whether its topic was refused on the way.
 struct Route {
     thread: Option<u64>,
     fell_back: bool,
+    edited: bool,
+    skipped: Option<&'static str>,
+    /// The message Telegram created, for a post it answered with one.
+    message_id: Option<i64>,
 }
 
 /// Send with retries, backing off between attempts. Within an attempt, a
 /// thread Telegram says is gone is dropped for General, and HTML it cannot
 /// parse is sent as plain text, each at once and each at most once.
 async fn send(args: &Args, token: &str, chat: &str, thread: Option<u64>, text: &str) -> (Result<(), String>, Route) {
-    let mut route = Route { thread, fell_back: false };
+    let mut route = Route { thread, fell_back: false, edited: false, skipped: None, message_id: None };
     let mut html = args.html;
     let mut text = text.to_string();
     let client = match reqwest::Client::builder().timeout(Duration::from_secs(10)).build() {
@@ -274,7 +407,10 @@ async fn send(args: &Args, token: &str, chat: &str, thread: Option<u64>, text: &
         }
         loop {
             match send_once(&client, &args.api_base, token, chat, route.thread, &text, html).await {
-                Ok(()) => return (Ok(()), route),
+                Ok(id) => {
+                    route.message_id = id;
+                    return (Ok(()), route);
+                }
                 Err(e) if route.thread.is_some() && thread_gone(&e) => {
                     route.thread = None;
                     route.fell_back = true;
@@ -293,6 +429,69 @@ async fn send(args: &Args, token: &str, chat: &str, thread: Option<u64>, text: &
     (Err(last), route)
 }
 
+/// A standing message: edit the one remembered under `key` where it was
+/// sent to this chat and thread, else post and remember the new one. Under
+/// the lock, from reading the memory to writing it.
+async fn send_standing(
+    args: &Args,
+    token: &str,
+    chat: &str,
+    thread: Option<u64>,
+    text: &str,
+    key: &str,
+    seq: u64,
+) -> (Result<(), String>, Route) {
+    let mut route = Route { thread, fell_back: false, edited: false, skipped: None, message_id: None };
+    let dir = args.data.join("notify");
+    let lock = fs::create_dir_all(&dir).and_then(|()| {
+        let f = fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join("standing.lock"))?;
+        f.lock()?;
+        Ok(f)
+    });
+    let _lock = match lock {
+        Ok(f) => f,
+        Err(e) => return (Err(format!("notify/standing.lock: {e}")), route),
+    };
+    let mut standings = read_standings(&dir);
+    if let Some(s) = standings.get(key) {
+        if s.seq > seq {
+            route.skipped = Some("older");
+            return (Ok(()), route);
+        }
+        if s.chat == chat && s.thread == thread {
+            match edit(args, token, chat, s.message_id, text).await {
+                Edit::Done => {
+                    route.edited = true;
+                    let s = standings.get_mut(key).expect("present");
+                    s.seq = seq;
+                    if let Err(e) = write_standings(&dir, &standings) {
+                        eprintln!("notify/standing.json: {e}");
+                    }
+                    return (Ok(()), route);
+                }
+                Edit::Failed(e) => return (Err(e), route),
+                Edit::Refused => {}
+            }
+        }
+    }
+    let (outcome, route) = send(args, token, chat, thread, text).await;
+    if outcome.is_ok() {
+        match route.message_id {
+            Some(message_id) => {
+                standings.insert(key.to_string(), Standing { chat: chat.to_string(), thread: route.thread, message_id, seq });
+            }
+            // Posted, but with no id to edit: the next one posts again.
+            None => {
+                standings.remove(key);
+            }
+        }
+        if let Err(e) = write_standings(&dir, &standings) {
+            eprintln!("notify/standing.json: {e}");
+        }
+    }
+    (outcome, route)
+}
+
 fn record(data: &Path, alert_id: &str, topic: Option<&str>, route: &Route, outcome: &Result<(), String>) -> std::io::Result<()> {
     let dir = data.join("notify");
     fs::create_dir_all(&dir)?;
@@ -304,6 +503,8 @@ fn record(data: &Path, alert_id: &str, topic: Option<&str>, route: &Route, outco
         topic,
         thread: route.thread,
         fell_back: route.fell_back,
+        edited: route.edited,
+        skipped: route.skipped,
     })?;
     let mut f = fs::OpenOptions::new().create(true).append(true).open(dir.join("deliveries.jsonl"))?;
     f.write_all(line.as_bytes())?;
@@ -346,7 +547,10 @@ async fn run(args: Args) -> ExitCode {
         }
     };
 
-    let (outcome, route) = send(&args, &token, &chat, thread, &text).await;
+    let (outcome, route) = match &args.standing {
+        Some((key, seq)) => send_standing(&args, &token, &chat, thread, &text, key, *seq).await,
+        None => send(&args, &token, &chat, thread, &text).await,
+    };
     if let Err(e) = record(&args.data, &alert_id, args.topic.as_deref(), &route, &outcome) {
         eprintln!("deliveries.jsonl: {e}");
     }
@@ -398,6 +602,19 @@ mod tests {
         assert!(args("--data d --alert-id a --html").unwrap().html);
         assert!(!args("--data d --alert-id a").unwrap().html);
         assert!(args("--data d --liveness ok --html").is_err());
+    }
+
+    #[test]
+    fn a_standing_key_goes_with_its_seq_and_an_alert() {
+        assert_eq!(args("--data d --alert-id a").unwrap().standing, None);
+        assert_eq!(
+            args("--data d --alert-id a --standing algo/a1 --standing-seq 7").unwrap().standing,
+            Some(("algo/a1".to_string(), 7))
+        );
+        assert!(args("--data d --alert-id a --standing algo/a1").is_err(), "no seq");
+        assert!(args("--data d --alert-id a --standing-seq 7").is_err(), "no key");
+        assert!(args("--data d --alert-id a --standing algo/a1 --standing-seq x").is_err());
+        assert!(args("--data d --liveness ok --standing algo/a1 --standing-seq 7").is_err());
     }
 
     #[test]

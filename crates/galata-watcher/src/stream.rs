@@ -40,7 +40,7 @@ use std::path::Path;
 use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 
-use crate::alert::{self, Alert, Kind, LATE_MS, Side};
+use crate::alert::{self, AlgoBook, AlgoLastTrade, AlgoPosition, Alert, Kind, LATE_MS, Side, StandingKey};
 use crate::client::{self, AccountRef, LiveEvent, Row};
 use crate::config::Config;
 use crate::files;
@@ -298,6 +298,14 @@ pub struct StreamState {
     /// since the watcher started, which announces nothing.
     #[serde(skip)]
     pub algo_enabled: Option<BTreeMap<String, bool>>,
+    /// Each paper algo's positions and last trade, by algo name
+    /// (`edit-algo-position-message`): what its standing message states.
+    #[serde(default)]
+    pub algo_books: BTreeMap<String, AlgoBook>,
+    /// The last standing message's number: each one made is numbered after
+    /// it, so the sender never lets an older replace a newer.
+    #[serde(default)]
+    pub standing_seq: u64,
 }
 
 impl StreamState {
@@ -402,6 +410,7 @@ impl StreamState {
                             text: String::new(),
                             html: None,
                             account: Some(a.account().path()),
+                            standing: None,
                         }
                         .with_message(&alert::algo_switch_message(&a.name, a.enabled, &a.changed_by)),
                     );
@@ -409,7 +418,43 @@ impl StreamState {
             }
         }
         self.algo_enabled = Some(now);
+        let named: BTreeSet<&String> = self.algos.values().collect();
+        self.algo_books.retain(|algo, _| named.contains(algo));
         out
+    }
+
+    /// **A paper algo's trade as its standing message**
+    /// (`edit-algo-position-message`): the trade applied to the algo's book,
+    /// the alert's Telegram form replaced by the book, and the alert keyed
+    /// and numbered. Its plain `text`, which the history keeps, stays the
+    /// trade.
+    fn stand(&mut self, mut alert: Alert, held: &Held, algo: &str) -> Alert {
+        let book = self.algo_books.entry(algo.to_string()).or_default();
+        let signed = if held.side == Side::Buy { held.size } else { -held.size };
+        let before = book.positions.get(&held.market).cloned().unwrap_or_default();
+        let size = match held.start_position {
+            Some(start) => Some(start + signed),
+            None => before.size.map(|p| p + signed),
+        }
+        .map(|d| d.normalize());
+        if size.is_some_and(|s| s.is_zero()) {
+            book.positions.remove(&held.market);
+        } else {
+            let venue = held.instrument_venue.clone().or(before.venue);
+            book.positions.insert(held.market.clone(), AlgoPosition { venue, size });
+        }
+        book.last = Some(AlgoLastTrade {
+            market: held.market.clone(),
+            side: held.side,
+            size: held.size.normalize(),
+            price: held.price(),
+            event_ms: held.event_ms,
+            late: alert.late,
+        });
+        alert.html = Some(alert::algo_standing_message(algo, book).html());
+        self.standing_seq += 1;
+        alert.standing = Some(StandingKey { key: format!("algo/{algo}"), seq: self.standing_seq });
+        alert
     }
 
     /// What time settles: fills whose wait is over. Forgets orders and fills
@@ -490,7 +535,8 @@ impl StreamState {
         // An algo's paper account: every order is its trade, never a risk
         // alert (`add-algo-trade-alerts`, design D3). On a real account, an
         // order whose client id carries an algo's number is that algo's.
-        let algo = self.algos.get(&held.account.path()).cloned().or_else(|| {
+        let paper = self.algos.get(&held.account.path()).cloned();
+        let algo = paper.clone().or_else(|| {
             order.and_then(|o| o.algo).and_then(|n| self.algo_numbers.get(&n).cloned())
         });
         if let Some(algo) = algo {
@@ -499,7 +545,10 @@ impl StreamState {
                 return Vec::new();
             }
             let held = self.held.remove(key).expect("present");
-            return vec![algo_trade_alert(&held, &algo, now_ms)];
+            let alert = algo_trade_alert(&held, &algo, now_ms);
+            // Only a paper algo's trade stands; a real account's is real
+            // money and its position is the shared account's.
+            return vec![if paper.is_some() { self.stand(alert, &held, &algo) } else { alert }];
         }
         let Some(order_id) = held.order_id.clone() else {
             // A liquidation: once the rest of its fills have had time to come.
@@ -557,6 +606,7 @@ impl StreamState {
                             text: String::new(),
                             html: None,
                             account: Some(key.clone()),
+                            standing: None,
                         }
                         .with_message(&alert::subaccount_liquidation_message(self.display.of(account), late, event_ms)),
                     );
@@ -594,6 +644,7 @@ impl StreamState {
                     text: String::new(),
                     html: None,
                     account: Some(key.clone()),
+                    standing: None,
                 }
                 .with_message(&alert::near_subaccount_message(self.display.of(account), value, maintenance, pct)),
             );
@@ -693,6 +744,7 @@ impl StreamState {
                 text: String::new(),
                 html: None,
                 account: Some(path.clone()),
+                standing: None,
             };
             match found.phase.as_str() {
                 // An auction opened: said unless the subaccount is already
@@ -777,6 +829,7 @@ fn fill_alert(kind: Kind, order_id: &str, held: &Held, name: &str, now_ms: u64) 
         text: String::new(),
         html: None,
         account: Some(a.path()),
+        standing: None,
     }
     .with_message(&alert::order_fill_message(kind, name, &held.market, held.side, held.size, held.price(), late, held.event_ms))
 }
@@ -802,6 +855,7 @@ fn algo_trade_alert(held: &Held, algo: &str, now_ms: u64) -> Alert {
         text: String::new(),
         html: None,
         account: Some(a.path()),
+        standing: None,
     }
     .with_message(&alert::algo_trade_message(
         algo,
@@ -832,6 +886,7 @@ fn liquidation_alert(held: &Held, name: &str, now_ms: u64) -> Alert {
         text: String::new(),
         html: None,
         account: Some(a.path()),
+        standing: None,
     }
     .with_message(&alert::position_liquidated_message(name, &held.market, held.long, held.size, held.price(), late, held.event_ms))
 }

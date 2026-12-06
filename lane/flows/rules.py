@@ -6,7 +6,9 @@
   library decides it; an alert printed without one goes to General).
   ``once="never"`` because one check can find several alerts, and cereyan's default fires a
   rule once per run. ``max_per_minute`` is a flood guard only: deciding what
-  is worth sending, and per-market quiet times, belong to the poll.
+  is worth sending, and per-market quiet times, belong to the poll. An alert
+  carrying ``standing`` (a paper algo's trade) is passed on with
+  ``--standing KEY --standing-seq N``, so its message is edited in place.
 - ``run.failed`` of ``watch-the-account``, from the third in a row: "watcher
   broken". It fires on every failure after that; ``galata-notify`` sends it
   once and keeps a flag until a check succeeds.
@@ -40,6 +42,11 @@ OPS = ["--topic", "ops"]
 def send_alert(event, run):
     alert = event["payload"]
     topic = ["--topic", alert["topic"]] if alert.get("topic") else []
+    # A standing message (``edit-algo-position-message``): galata-notify edits
+    # the one it sent before under the key instead of posting.
+    standing = alert.get("standing") or {}
+    if standing.get("key") and standing.get("seq") is not None:
+        topic += ["--standing", str(standing["key"]), "--standing-seq", str(int(standing["seq"]))]
     try:
         if alert.get("html"):
             return _runner.run("galata-notify", ["--alert-id", alert["id"], "--html", *topic], stdin=alert["html"])

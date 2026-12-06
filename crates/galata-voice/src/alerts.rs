@@ -312,6 +312,7 @@ mod tests {
             text: "a line in no known layout is never read".into(),
             html: None,
             account: account.map(str::to_string),
+            standing: None,
         }
     }
 

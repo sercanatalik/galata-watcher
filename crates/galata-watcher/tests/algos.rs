@@ -216,6 +216,8 @@ fn on_a_shared_real_account_an_algos_order_is_told_by_its_client_id() {
     assert_eq!(a.kind, Kind::AlgoTrade);
     assert_eq!(a.id, "algo-hyperliquid-sub1-9001");
     assert_eq!(a.text, "a3 bought 2 HYPE (hyperliquid) at 64\nposition 3 HYPE");
+    assert_eq!(a.standing, None, "a real account's algo trade is a new message (`edit-algo-position-message`)");
+    assert!(s.algo_books.is_empty(), "and keeps no standing book");
     // The owner's own order on that account, no algo's mark: nothing.
     let mut own = update(&real, "9002", "Limit", "1", "0", "filled");
     own.insert("client_id".into(), json!("0x00000000000000000000000000000001"));
@@ -232,3 +234,121 @@ fn an_algo_client_id_names_its_number_and_nothing_else_does() {
     assert_eq!(client::algo_number("0x00000000000000000000000000000001"), None);
     assert_eq!(client::algo_number("algo1-r-651"), None);
 }
+
+// ---- the standing message (`edit-algo-position-message`) ----
+
+/// One whole order of `a1` on `paper/p1`, filled at once.
+fn trade(s: &mut StreamState, order: &str, ticker: &str, side: &str, size: &str, price: &str, start: Option<&str>) -> Alert {
+    let c = cfg();
+    let mut u = update(&p1(), order, "market", size, "0", "filled");
+    u.insert("ticker".into(), json!(ticker));
+    let mut f = fill(&p1(), order, &format!("{order}-t"), side, size, price, start);
+    f.insert("ticker".into(), json!(ticker));
+    let mut out = s.handle(&p1(), "order_updates", &[u], &c, AT_MS);
+    out.extend(s.handle(&p1(), "fills", &[f], &c, AT_MS));
+    let [a] = &out[..] else { panic!("{out:?}") };
+    a.clone()
+}
+
+fn standing_text(a: &Alert) -> String {
+    let html = a.html.as_deref().unwrap();
+    // As Telegram shows it: tags dropped, escapes undone.
+    let mut out = String::new();
+    let mut tag = false;
+    for ch in html.chars() {
+        match ch {
+            '<' => tag = true,
+            '>' if tag => tag = false,
+            c if !tag => out.push(c),
+            _ => {}
+        }
+    }
+    out.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+}
+
+#[test]
+fn a_paper_algos_trades_edit_one_standing_message() {
+    let mut s = with_a1();
+    let first = trade(&mut s, "a1-r-10", "HYPE", "bid", "15.61", "64.04", Some("0"));
+    let key = first.standing.clone().expect("a paper algo's trade stands");
+    assert_eq!(key.key, "algo/a1");
+    assert_eq!(first.text, "a1 bought 15.61 HYPE (hyperliquid) at 64.04\nposition 15.61 HYPE", "the history keeps the trade");
+    assert_eq!(
+        standing_text(&first),
+        "🤖 a1\nHYPE (hyperliquid) 15.61\nlast: bought 15.61 HYPE at 64.04 · 1970-01-01 00:16 UTC"
+    );
+    // A second market, from flat.
+    let second = trade(&mut s, "a1-r-11", "ETH", "ask", "0.5", "3400", Some("0"));
+    let key2 = second.standing.clone().unwrap();
+    assert_eq!(key2.key, "algo/a1");
+    assert!(key2.seq > key.seq, "numbered in the order made");
+    assert_eq!(
+        standing_text(&second),
+        "🤖 a1\nETH (hyperliquid) -0.5\nHYPE (hyperliquid) 15.61\nlast: sold 0.5 ETH at 3,400 · 1970-01-01 00:16 UTC"
+    );
+}
+
+#[test]
+fn a_paper_algo_that_closes_everything_is_flat() {
+    let mut s = with_a1();
+    trade(&mut s, "a1-r-20", "HYPE", "bid", "15.61", "64.04", Some("0"));
+    let closed = trade(&mut s, "a1-r-21", "HYPE", "ask", "15.61", "65", Some("15.61"));
+    assert_eq!(standing_text(&closed), "🤖 a1 flat\nlast: sold 15.61 HYPE at 65 · 1970-01-01 00:16 UTC");
+    assert!(s.algo_books["a1"].positions.is_empty());
+}
+
+#[test]
+fn a_fill_without_its_start_moves_the_known_position_or_states_it_unknown() {
+    let mut s = with_a1();
+    trade(&mut s, "a1-r-30", "HYPE", "bid", "2", "64", Some("1"));
+    let moved = trade(&mut s, "a1-r-31", "HYPE", "bid", "1", "64", None);
+    assert!(standing_text(&moved).contains("HYPE (hyperliquid) 4\n"), "{}", standing_text(&moved));
+    let unknown = trade(&mut s, "a1-r-32", "SOL", "bid", "1", "140", None);
+    assert!(standing_text(&unknown).contains("SOL (hyperliquid) ?\n"), "{}", standing_text(&unknown));
+}
+
+#[test]
+fn a_restart_keeps_the_book_and_the_numbering() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stream.json");
+    let mut s = with_a1();
+    let before = trade(&mut s, "a1-r-40", "HYPE", "bid", "15.61", "64.04", Some("0"));
+    s.save(&path).unwrap();
+    let mut s = StreamState::load(&path).unwrap();
+    s.take_algos(&[algo("a1", "p1", true, "operator", 1)], 0);
+    let after = trade(&mut s, "a1-r-41", "ETH", "bid", "1", "3400", Some("0"));
+    assert!(after.standing.clone().unwrap().seq > before.standing.clone().unwrap().seq);
+    let t = standing_text(&after);
+    assert!(t.contains("HYPE (hyperliquid) 15.61") && t.contains("ETH (hyperliquid) 1"), "{t}");
+}
+
+#[test]
+fn a_saved_state_from_before_loads_with_no_books() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("stream.json");
+    std::fs::write(&path, json!({"last_id": 7, "last_event_ms": 1}).to_string()).unwrap();
+    let s = StreamState::load(&path).unwrap();
+    assert!(s.algo_books.is_empty());
+    assert_eq!(s.standing_seq, 0);
+}
+
+#[test]
+fn an_algo_the_registry_drops_is_forgotten() {
+    let mut s = with_a1();
+    trade(&mut s, "a1-r-50", "HYPE", "bid", "1", "64", Some("0"));
+    assert!(s.algo_books.contains_key("a1"));
+    s.take_algos(&[algo("a9", "p9", true, "operator", 1)], 0);
+    assert!(!s.algo_books.contains_key("a1"));
+}
+
+#[test]
+fn a_late_trade_says_so_in_the_standing_message() {
+    let mut s = with_a1();
+    let c = cfg();
+    let now = AT_MS + LATE_MS + 1;
+    let mut out = s.handle(&p1(), "order_updates", &[update(&p1(), "a1-r-60", "market", "1", "0", "filled")], &c, now);
+    out.extend(s.handle(&p1(), "fills", &[fill(&p1(), "a1-r-60", "t", "bid", "1", "64", Some("0"))], &c, now));
+    let [a] = &out[..] else { panic!("{out:?}") };
+    assert!(standing_text(a).contains("[late: happened"), "{}", standing_text(a));
+}
+

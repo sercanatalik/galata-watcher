@@ -309,15 +309,32 @@ turns back within them is not seen. There are no quiet hours.
 
 galata-markets' algos (`add-algo-trade-alerts`) each trade on a paper
 account of their own. The watcher reads the registry (`GET /v1/algos`) every
-minute, follows each algo's account, and posts each of its orders once
-filled, its fills combined:
+minute and follows each algo's account. Each algo has **one standing
+message** (`edit-algo-position-message`), edited after each of its orders
+fills (its fills combined) to state its open positions, as its fills state
+them, and its last trade:
 
 ```text
-🤖 a1 bought 10 HYPE (hyperliquid) at 40.00
-position 10 HYPE
+🤖 a1
+ETH (hyperliquid) -0.5
+HYPE (hyperliquid) 10
+last: sold 0.5 ETH at 3,400 · 2026-12-06 09:41 UTC
 ```
 
-and each enable or disable, with who made it. A paper account no algo trades
+or `🤖 a1 flat` above the last trade. Telegram does not notify an edit; the
+alert history still keeps each trade as its own alert. A market whose fills
+never stated where it stood reads `?`; at most 40 markets are listed. The
+algo's first trade, or one whose message was deleted or sits in a topic
+other than `algos` now, posts a new standing message, which later trades
+edit. An algo trading on a real account, its orders told apart by client
+id, still posts each order as a new message:
+
+```text
+🤖 a3 bought 2 HYPE (hyperliquid) at 64
+position 3 HYPE
+```
+
+Each enable or disable is a new message, with who made it. A paper account no algo trades
 is not followed, and no risk alert is ever made from an algo's account. The
 watcher's galata-markets token needs paper reads, which galata-markets grants
 it. Each goes to the `algos` topic, and to nowhere while that topic has no
