@@ -85,6 +85,7 @@ pub fn position_alert(
             text: String::new(),
             html: None,
             account: Some(account.path()),
+            standing: None,
         }
         .with_message(&alert::near_position_message(name, market, mark, liquidation, pct)),
     )

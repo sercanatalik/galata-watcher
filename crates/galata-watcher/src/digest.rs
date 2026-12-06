@@ -274,6 +274,7 @@ pub async fn run(galata: &check::Markets, paths: &Paths, now_ms: u64) -> Result<
             text: String::new(),
             html: None,
             account: None,
+            standing: None,
         }
         .with_message(&body),
         sent: Sent {
@@ -482,6 +483,7 @@ mod tests {
             text: String::new(),
             html: None,
             account: None,
+            standing: None,
         };
         for a in [mk("old", Kind::StopLoss, 5), mk("a", Kind::StopLoss, 20), mk("b", Kind::Level, 30), mk("digest-x", Kind::Digest, 40), mk("pnl-x", Kind::PnlSummary, 50), mk("options-x", Kind::OptionsDigest, 60)] {
             files::append_line(&paths.alerts(), &a).unwrap();

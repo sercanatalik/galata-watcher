@@ -178,6 +178,7 @@ pub fn alert(moves: &[Move], now_ms: u64) -> Alert {
         text: String::new(),
         html: None,
         account: None,
+        standing: None,
     }
     .with_message(&message(moves))
 }

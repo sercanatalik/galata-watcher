@@ -340,6 +340,7 @@ fn alert(id: &str, kind: Kind, at: u64) -> Alert {
         text: format!("text of {id}"),
         html: None,
         account: None,
+        standing: None,
     }
 }
 

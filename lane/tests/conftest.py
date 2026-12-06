@@ -70,13 +70,15 @@ class Tools:
 
 
 def alert_line(id: str, kind: str = "stop_loss", text: str | None = None, html: str | None = None,
-               topic: str | None = None) -> str:
+               topic: str | None = None, standing: dict | None = None) -> str:
     alert = {"id": id, "kind": kind, "market": "BTC", "event_ms": 1, "detected_ms": 1,
              "late": False, "text": text or f"text of {id}"}
     if html is not None:
         alert["html"] = html
     if topic is not None:
         alert["topic"] = topic
+    if standing is not None:
+        alert["standing"] = standing
     return json.dumps(alert)
 
 

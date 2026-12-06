@@ -49,7 +49,7 @@ fn telegram(accept: impl Fn(usize) -> bool + Send + Sync + 'static) -> (String, 
                     let mut body = vec![0; length];
                     reader.read_exact(&mut body).unwrap();
                     let n = c.fetch_add(1, Ordering::SeqCst);
-                    s.lock().unwrap().push((path, serde_json::from_slice(&body).unwrap()));
+                    s.lock().unwrap().push((path.clone(), serde_json::from_slice(&body).unwrap()));
                     let parsed: Value = s.lock().unwrap().last().unwrap().1.clone();
                     let unparsable = parsed["parse_mode"] == "HTML" && parsed["text"].as_str().unwrap_or("").contains("<broken");
                     // Thread 99 was deleted and thread 98 closed, as Telegram words it.
@@ -62,8 +62,13 @@ fn telegram(accept: impl Fn(usize) -> bool + Send + Sync + 'static) -> (String, 
                         ("400 Bad Request", json!({"ok": false, "description": why}).to_string())
                     } else if unparsable {
                         ("400 Bad Request", json!({"ok": false, "description": "Bad Request: can't parse entities: unsupported start tag \"broken\""}).to_string())
+                    } else if path.ends_with("/editMessageText") && parsed["message_id"] == 404 {
+                        ("400 Bad Request", json!({"ok": false, "description": "Bad Request: message to edit not found"}).to_string())
+                    } else if path.ends_with("/editMessageText") && parsed["text"].as_str().unwrap_or("").contains("unchanged") {
+                        ("400 Bad Request", json!({"ok": false, "description": "Bad Request: message is not modified: specified new message content and reply markup are exactly the same"}).to_string())
                     } else if accept(n) {
-                        ("200 OK", json!({"ok": true, "result": {}}).to_string())
+                        // A post creates message 1000 + n.
+                        ("200 OK", json!({"ok": true, "result": {"message_id": 1000 + n}}).to_string())
                     } else {
                         ("429 Too Many Requests", json!({"ok": false, "description": "Too Many Requests: retry later"}).to_string())
                     };
@@ -321,4 +326,128 @@ fn watcher_broken_is_posted_in_the_ops_topic() {
     assert_eq!(body["message_thread_id"], 45);
     assert!(body["text"].as_str().unwrap().starts_with("galata-watcher broken"));
     assert!(data.broken());
+}
+
+// ---- standing messages (`edit-algo-position-message`) ----
+
+impl Data {
+    fn standing(&self) -> Value {
+        serde_json::from_str(&std::fs::read_to_string(self.dir.path().join("notify/standing.json")).unwrap_or("{}".into())).unwrap()
+    }
+    fn stand(&self, base: &str, seq: u64, text: &str) -> i32 {
+        let seq = seq.to_string();
+        self.notify(base, &["--alert-id", &format!("algo-{seq}"), "--topic", "algos", "--standing", "algo/a1", "--standing-seq", &seq], text).0
+    }
+}
+
+fn paths(seen: &Seen) -> Vec<String> {
+    seen.lock().unwrap().iter().map(|(p, _)| p.rsplit('/').next().unwrap().to_string()).collect()
+}
+
+#[test]
+fn a_standing_message_is_posted_once_then_edited() {
+    let data = Data::with_topics(json!({"algos": 293}));
+    let (base, _, seen) = telegram(|_| true);
+    assert_eq!(data.stand(&base, 1, "a1 HYPE 15.61"), 0);
+    assert_eq!(data.standing()["algo/a1"], json!({"chat": "-100777", "thread": 293, "message_id": 1000, "seq": 1}));
+    assert_eq!(data.stand(&base, 2, "a1 HYPE 15.61, ETH -0.5"), 0);
+    assert_eq!(paths(&seen), ["sendMessage", "editMessageText"]);
+    let edit = seen.lock().unwrap()[1].1.clone();
+    assert_eq!((edit["chat_id"].clone(), edit["message_id"].clone()), (json!("-100777"), json!(1000)));
+    assert_eq!(edit["text"], "a1 HYPE 15.61, ETH -0.5");
+    assert!(edit.get("message_thread_id").is_none(), "an edit names the message, not the thread");
+    assert_eq!(data.standing()["algo/a1"]["seq"], 2);
+    let d = data.deliveries();
+    assert_eq!((d[0]["edited"].clone(), d[1]["edited"].clone()), (Value::Null, json!(true)));
+    assert_eq!(d[1]["delivered"], true);
+}
+
+#[test]
+fn a_deleted_standing_message_is_posted_again_and_remembered() {
+    let data = Data::with_topics(json!({"algos": 293}));
+    let (base, _, seen) = telegram(|_| true);
+    std::fs::create_dir_all(data.dir.path().join("notify")).unwrap();
+    std::fs::write(
+        data.dir.path().join("notify/standing.json"),
+        json!({"algo/a1": {"chat": "-100777", "thread": 293, "message_id": 404, "seq": 1}}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(data.stand(&base, 2, "a1 flat"), 0);
+    assert_eq!(paths(&seen), ["editMessageText", "sendMessage"]);
+    assert_eq!(data.standing()["algo/a1"]["message_id"], 1001);
+    assert_eq!(data.deliveries()[0]["delivered"], true);
+}
+
+#[test]
+fn an_unchanged_edit_is_delivered_without_a_post() {
+    let data = Data::with_topics(json!({"algos": 293}));
+    let (base, _, seen) = telegram(|_| true);
+    data.stand(&base, 1, "a1 unchanged");
+    assert_eq!(data.stand(&base, 2, "a1 unchanged"), 0);
+    assert_eq!(paths(&seen), ["sendMessage", "editMessageText"]);
+    assert_eq!(data.deliveries()[1]["edited"], true);
+}
+
+#[test]
+fn a_moved_topic_posts_a_new_standing_message_there() {
+    let data = Data::with_topics(json!({"algos": 293}));
+    let (base, _, seen) = telegram(|_| true);
+    data.stand(&base, 1, "a1 HYPE 1");
+    std::fs::write(data.dir.path().join("config.json"), json!({"telegram_chat": "-100777", "telegram_topics": {"algos": 400}}).to_string()).unwrap();
+    assert_eq!(data.stand(&base, 2, "a1 HYPE 2"), 0);
+    assert_eq!(paths(&seen), ["sendMessage", "sendMessage"]);
+    assert_eq!(seen.lock().unwrap()[1].1["message_thread_id"], 400);
+    assert_eq!(data.standing()["algo/a1"]["thread"], 400);
+}
+
+#[test]
+fn an_older_standing_message_is_not_sent() {
+    let data = Data::with_topics(json!({"algos": 293}));
+    let (base, _, seen) = telegram(|_| true);
+    data.stand(&base, 5, "a1 newer");
+    assert_eq!(data.stand(&base, 4, "a1 older"), 0);
+    assert_eq!(paths(&seen), ["sendMessage"]);
+    let d = data.deliveries();
+    assert_eq!((d[1]["delivered"].clone(), d[1]["skipped"].clone()), (json!(true), json!("older")));
+    assert_eq!(data.standing()["algo/a1"]["seq"], 5);
+}
+
+#[test]
+fn a_standing_message_refused_formatting_is_edited_as_plain_text() {
+    let data = Data::with_topics(json!({"algos": 293}));
+    let (base, _, seen) = telegram(|_| true);
+    data.stand(&base, 1, "a1 HYPE 1");
+    let code = data
+        .notify(&base, &["--alert-id", "algo-2", "--html", "--topic", "algos", "--standing", "algo/a1", "--standing-seq", "2"], "<b>a1</b> <broken HYPE 2")
+        .0;
+    assert_eq!(code, 0);
+    assert_eq!(paths(&seen), ["sendMessage", "editMessageText", "editMessageText"]);
+    let last = seen.lock().unwrap()[2].1.clone();
+    assert!(last.get("parse_mode").is_none());
+}
+
+#[test]
+fn two_standing_messages_at_once_post_only_one() {
+    for _ in 0..5 {
+        let data = Data::with_topics(json!({"algos": 293}));
+        let (base, _, seen) = telegram(|_| true);
+        std::thread::scope(|s| {
+            let a = s.spawn(|| data.stand(&base, 1, "a1 HYPE 1"));
+            let b = s.spawn(|| data.stand(&base, 2, "a1 HYPE 2"));
+            assert_eq!((a.join().unwrap(), b.join().unwrap()), (0, 0));
+        });
+        let p = paths(&seen);
+        assert_eq!(p.iter().filter(|p| *p == "sendMessage").count(), 1, "{p:?}");
+        assert_eq!(data.standing()["algo/a1"]["seq"], 2);
+    }
+}
+
+#[test]
+fn a_message_without_a_standing_key_writes_no_standing_memory() {
+    let data = Data::with_topics(json!({"algos": 293}));
+    let (base, _, seen) = telegram(|_| true);
+    data.notify(&base, &["--alert-id", "algo-x", "--topic", "algos"], "a1 bought");
+    data.notify(&base, &["--alert-id", "algo-y", "--topic", "algos"], "a1 sold");
+    assert_eq!(paths(&seen), ["sendMessage", "sendMessage"]);
+    assert!(!data.dir.path().join("notify/standing.json").exists());
 }

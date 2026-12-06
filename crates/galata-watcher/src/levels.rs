@@ -81,6 +81,7 @@ pub fn check(levels: &[Level], ranges: &BTreeMap<String, Price>, state: &mut Sta
             text: String::new(),
             html: None,
             account: None,
+            standing: None,
         }
         .with_message(&alert::level_message(&level.market, level.direction.word(), level.price, level.note.as_deref())));
     }

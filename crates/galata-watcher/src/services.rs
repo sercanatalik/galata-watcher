@@ -107,6 +107,7 @@ fn health_alert(id: String, kind: Kind, service: &str, now_ms: u64, message: &Me
         text: String::new(),
         html: None,
         account: None,
+        standing: None,
     }
     .with_message(message)
 }

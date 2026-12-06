@@ -54,6 +54,16 @@ event arrives.
   `stream.json`, saved only once the lane has acknowledged every alert before
   it. On start, the watcher reads galata-markets' history from there, alerting
   what it missed as late, then follows the stream after it.
+- **A paper algo's standing message.** `stream.json` also keeps each paper
+  algo's positions and last trade, and numbers each standing message it
+  makes. The alert carries `standing` (`algo/<name>` and that number); the
+  lane passes them to galata-notify as `--standing KEY --standing-seq N`.
+  galata-notify keeps the message it last delivered under each key in
+  `notify/standing.json` and edits it (`editMessageText`) where it was sent to
+  the same chat and thread; otherwise, or when Telegram cannot edit it, it
+  posts and remembers the new one. A number older than the one kept is not
+  sent. One lock, `notify/standing.lock`, is held from reading that file to
+  writing it, so two messages under one key never both post.
 - **Which accounts.** Every account galata-markets serves the watcher, or
   those the configuration's `accounts` names; asked again every minute, so a
   new Derive subaccount is watched without a restart.

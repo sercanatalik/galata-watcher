@@ -239,6 +239,7 @@ pub async fn run(galata: &check::Markets, paths: &Paths, now_ms: u64) -> Result<
             text: String::new(),
             html: None,
             account: None,
+            standing: None,
         }
         .with_message(&body),
         sent: Sent {
