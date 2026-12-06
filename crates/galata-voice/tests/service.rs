@@ -673,15 +673,25 @@ async fn an_unrecognised_summary_is_a_fixed_line_recorded_and_counted() {
 }
 
 #[tokio::test]
-async fn an_algo_book_update_is_kept_and_never_said() {
+async fn an_algo_book_update_is_spoken_when_it_says_something_new() {
     let v = voice(Mode::Answers, 2).await;
     let s = start(&v.url, &[]);
-    for id in ["algo-book-1", "algo-book-2"] {
-        let e = s.take(&summary(id, "algo_book", "algos", "Algo book, 14:00\nPnL ($) 24h 30D All\nPaper +70 +70 +87")).await;
-        assert_eq!((e.script.as_str(), e.speak, e.clip), ("", false, None), "{id}");
-        assert_eq!(e.wording, Wording::Phrases);
+    let book = |id: &str, day: &str, age: &str| {
+        let text = format!("Algo book, 14:00\nPnL ($) 24h 30D All\nPaper {day} +70 +870\n algo1 {day} +70 +870\nPositions ($) Δ uPnL\nalgo1\n BTC -2,100 +30\nLast trades ($):\nalgo1\n BTC {age} -2,100 @61,240\n24h/30D realised; All with open.");
+        summary(id, "algo_book", "algos", &text)
+    };
+    let e = s.take(&book("algo-book-1", "+70", "5m")).await;
+    assert!(e.speak && e.clip.is_some(), "{}", e.script);
+    assert_eq!(e.wording, Wording::Phrases);
+    for part in ["Algo1", "100 dollars", "900 dollars", "one position, Bitcoin, short 2k", "algo1 sold Bitcoin, 5 minutes ago"] {
+        assert!(e.script.contains(part), "`{part}` missing: {}", e.script);
     }
-    // Not a message the rules could not read.
+    // An hour on with nothing but the trade's age changed: kept, not said.
+    let e = s.take(&book("algo-book-2", "+70", "1h")).await;
+    assert_eq!((e.speak, e.clip), (false, None));
+    assert!(e.script.contains("1 hour ago"), "recorded with its script: {}", e.script);
+    // A figure that reads differently is said.
+    assert!(s.take(&book("algo-book-3", "+400", "2h")).await.speak);
     assert_eq!(s.health().await["today"]["unrecognised"], json!(0));
 }
 

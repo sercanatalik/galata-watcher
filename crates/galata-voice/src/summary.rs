@@ -50,6 +50,9 @@ pub enum Said {
     /// A PnL summary: its total, leading book and biggest position as said,
     /// the state of its risk, and what its warnings concern.
     Pnl { total: Option<String>, lead: Option<String>, position: Option<String>, risk: String, warnings: Vec<String> },
+    /// An algo book update: each algo's figures as said, what it holds and
+    /// the newest trade.
+    Algos { said: Vec<String> },
     /// A summary the rules could not read: its fixed line is said once,
     /// not again for each one after it.
     Unreadable,

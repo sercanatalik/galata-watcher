@@ -15,6 +15,7 @@
 //! there: see [`publish`].
 
 pub mod alerts;
+pub mod algos;
 pub mod check;
 pub mod digest;
 pub mod markets;
