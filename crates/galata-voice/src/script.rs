@@ -19,7 +19,7 @@ use crate::alerts::{self, Unrecognised};
 use crate::model::{self, ModelConfig};
 use crate::summary::{Plan, Said};
 use crate::words::{Rng, Words};
-use crate::{digest, markets, pnl};
+use crate::{algos, digest, markets, pnl};
 
 /// How a script came by its words.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -134,15 +134,12 @@ impl Scripter {
                 Err(why) => unreadable(why, &mut rng),
             };
         }
-        // The algo book update is read, never heard (`add-algo-book-update`):
-        // kept with no script, and not a message the rules failed to read.
-        if kind == Kind::AlgoBook {
-            return Scripted { text: String::new(), wording: Wording::Phrases, speak: false };
-        }
         let plan: Result<Plan, Unrecognised> = match kind {
             Kind::MarketUpdate => markets::plan(text, movers, &words, &mut rng),
             Kind::PnlSummary => pnl::plan(text, &words, &mut rng),
             Kind::Digest => digest::plan(text, &words, &mut rng),
+            // Worded by the rules alone: its plan holds no facts for a model.
+            Kind::AlgoBook => algos::plan(text, &words, &mut rng),
             other => Err(Unrecognised(format!("no rules for a {}", alerts::key(other)))),
         };
         let plan = match plan {

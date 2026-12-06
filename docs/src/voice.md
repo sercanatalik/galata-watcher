@@ -29,7 +29,7 @@ at all unless publishing is turned on, and then only the spoken market clips
 | PnL summary | the day's total, the book that drives it, the book against it, the position moving most, gross and VaR, warnings | the language model, or stored phrases |
 | daily digest | positions and accounts, best and worst, positions without a stop-loss, the nearest liquidation, alert counts | the language model, or stored phrases |
 | options digest, and any message the rules cannot read | "… arrived and could not be read out", once | stored phrases |
-| algo book update | kept, never said | none |
+| algo book update | each algo's realised PnL over 24 hours, its total with open positions where that is a figure, how many positions it holds and the largest, then the newest trade and any account not read; said only when one of those reads differently from the last one spoken | stored phrases, always |
 
 A PnL summary always opens with the rules' own sentence naming the period
 ("P and L over twenty-four hours"), whichever way the rest is worded. The
