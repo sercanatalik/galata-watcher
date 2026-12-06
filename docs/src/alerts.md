@@ -335,6 +335,10 @@ the record's judge.
 - **When it clears**, a recovery is sent once.
 - **Across restarts:** what was said is kept, so a restart repeats nothing.
 - **Bursts:** more than five new findings at once are one message.
+- **A position adopted as the hand's** on an algo account is a statement, not
+  a fault: galata-exec found a position no algo holds and now reconciles
+  around it, sending no order. It is said once, marked ℹ️, never folded into
+  a burst, and nothing is sent when the position is closed.
 
 If galata-markets does not answer three times in a row, the watcher sends
 **the deployment's health cannot be read**, once, with the last error, and

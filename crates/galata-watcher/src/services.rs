@@ -12,6 +12,9 @@
 //!   answer once. While health cannot be read, nothing is alerted or
 //!   recovered.
 //! - **More than [`BURST`] new findings at once** are one message.
+//! - **A finding of kind [`NOTE_KIND`] is a statement, not a fault**: a
+//!   position on an algo account adopted as the hand's. It is said once, as
+//!   itself and never in a burst, and nothing is said when it goes.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -28,6 +31,9 @@ use crate::message::{Message, bold, code, text};
 pub const BURST: usize = 5;
 /// Asks in a row with no judgement before it is said.
 pub const UNREADABLE_AFTER: u32 = 3;
+/// The kind of a finding that states something and reports no fault
+/// (`adopt-hand-positions-on-algo-accounts`): health lowers no state for it.
+pub const NOTE_KIND: &str = "adopted";
 /// How long one ask may take.
 pub const ASK_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -48,6 +54,9 @@ pub struct ServiceHealth {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Finding {
     pub id: String,
+    /// What kind of fact; absent from a judgement older than the field.
+    #[serde(default)]
+    pub kind: String,
     pub observed: String,
     pub expected: String,
 }
@@ -71,6 +80,9 @@ pub struct Alerted {
     pub service: String,
     pub observed: String,
     pub at_ms: u64,
+    /// Whether it was a statement and no fault: no recovery is said for it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub note: bool,
 }
 
 /// What one ask amounts to: the alerts to send, and the state to keep once
@@ -152,11 +164,26 @@ pub fn step(before: &ServicesState, asked: Result<Judgement, String>, now_ms: u6
         .filter(|(id, _)| !state.alerted.contains_key(**id))
         .map(|(_, (service, f))| (*service, *f))
         .collect();
-    if new.len() > BURST {
-        let message = new.iter().fold(
+    // A statement is said as itself, whatever else is new.
+    let (notes, faults): (Vec<_>, Vec<_>) = new.iter().copied().partition(|(_, f)| f.kind == NOTE_KIND);
+    for (service, f) in &notes {
+        let message = Message::new()
+            .icon("ℹ️")
+            .line(vec![bold(service.to_string())])
+            .line(vec![text(f.observed.clone())]);
+        alerts.push(health_alert(
+            format!("health-{}-{now_ms}", f.id),
+            Kind::HealthFinding,
+            service,
+            now_ms,
+            &message,
+        ));
+    }
+    if faults.len() > BURST {
+        let message = faults.iter().fold(
             Message::new()
                 .icon("🔴")
-                .line(vec![bold(format!("{} services findings at once", new.len()))]),
+                .line(vec![bold(format!("{} services findings at once", faults.len()))]),
             |m, (service, f)| m.line(vec![bold(service.to_string()), text(format!(": {} (expected {})", f.observed, f.expected))]),
         );
         alerts.push(health_alert(
@@ -167,7 +194,7 @@ pub fn step(before: &ServicesState, asked: Result<Judgement, String>, now_ms: u6
             &message,
         ));
     } else {
-        for (service, f) in &new {
+        for (service, f) in &faults {
             let message = Message::new()
                 .icon("🔴")
                 .line(vec![bold(service.to_string())])
@@ -189,6 +216,7 @@ pub fn step(before: &ServicesState, asked: Result<Judgement, String>, now_ms: u6
                 service: service.to_string(),
                 observed: f.observed.clone(),
                 at_ms: now_ms,
+                note: f.kind == NOTE_KIND,
             },
         );
     }
@@ -204,6 +232,10 @@ pub fn step(before: &ServicesState, asked: Result<Judgement, String>, now_ms: u6
         let Some(said) = state.alerted.remove(&id) else {
             continue;
         };
+        if said.note {
+            // The hand closed its position: nothing was wrong, nothing recovers.
+            continue;
+        }
         let message = Message::new()
             .icon("✅")
             .line(vec![bold(format!("{} recovered", said.service))])
@@ -380,6 +412,71 @@ mod tests {
         assert!(recovered[0].text.contains("ledger:derive-xyz recovered"), "{}", recovered[0].text);
         assert!(recovered[0].text.contains("held for a rate refusal"), "{}", recovered[0].text);
         assert!(minute(&paths, NOW + 180_000).await.is_empty(), "said once");
+    }
+
+    /// A judgement of one service that is well and states one adoption.
+    fn adopted() -> String {
+        serde_json::json!({
+            "at_micros": 1, "state": "well",
+            "services": [{
+                "service": "exec:example", "state": "well", "reported_at_micros": 1,
+                "findings": [{
+                    "id": "exec:example/adopted/acct_s1/SOL", "kind": "adopted",
+                    "observed": "on acct_s1, a SOL position no algo holds was adopted as the hand's at 2026-12-05 21:00:00 UTC: no order was sent",
+                    "expected": "nothing to do: the algos trade the coin beside it",
+                }],
+            }]
+        })
+        .to_string()
+    }
+
+    #[tokio::test]
+    async fn an_adoption_is_said_once_across_a_restart_and_nothing_when_it_goes() {
+        let markets = Markets::serving(&adopted()).await;
+        let (dir, paths) = volume(Some(&markets.url));
+
+        let first = minute(&paths, NOW).await;
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].kind, Kind::HealthFinding, "routed as health messages are");
+        assert_eq!(first[0].market, "exec:example");
+        // The plain and the HTML texts say the same words.
+        let html = first[0].html.clone().unwrap();
+        for words in ["exec:example", "acct_s1", "SOL", "adopted as the hand's", "no order was sent"] {
+            assert!(first[0].text.contains(words), "{words}: {}", first[0].text);
+            assert!(html.contains(words) || html.contains(&words.replace('\'', "&#39;")), "{words}: {html}");
+        }
+        assert!(!first[0].text.contains("🔴") && !first[0].text.contains("expected"), "{}", first[0].text);
+
+        // It stands, and the watcher restarts: nothing more.
+        assert!(minute(&paths, NOW + 60_000).await.is_empty());
+        let again = Paths::new(dir.path());
+        assert!(minute(&again, NOW + 120_000).await.is_empty());
+
+        // The hand closes its position: nothing recovers, and it is forgotten.
+        markets.answer(200, &judgement(&[]));
+        assert!(minute(&again, NOW + 180_000).await.is_empty());
+        let kept: ServicesState = files::read_json(&again.services()).unwrap().unwrap();
+        assert!(kept.alerted.is_empty());
+    }
+
+    #[test]
+    fn adoptions_are_said_apart_from_a_burst_of_faults() {
+        let finding = |id: &str, kind: &str| Finding {
+            id: id.into(),
+            kind: kind.into(),
+            observed: format!("{id} observed"),
+            expected: "well".into(),
+        };
+        let mut findings: Vec<Finding> = (0..BURST).map(|n| finding(&format!("s/fault/{n}"), "k")).collect();
+        findings.push(finding("s/adopted/acct_s1/SOL", NOTE_KIND));
+        let asked = Judgement {
+            at_micros: 1,
+            services: vec![ServiceHealth { service: "s".into(), findings }],
+        };
+        let out = step(&ServicesState::default(), Ok(asked), NOW);
+        // Five faults and a statement: six messages, no burst.
+        assert_eq!(out.alerts.len(), BURST + 1);
+        assert!(out.alerts.iter().all(|a| !a.text.contains("at once")));
     }
 
     #[tokio::test]
