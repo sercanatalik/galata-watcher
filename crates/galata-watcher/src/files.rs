@@ -36,6 +36,11 @@ impl Paths {
     pub fn pnl(&self) -> PathBuf {
         self.root.join("pnl.json")
     }
+    /// Written by the poll's algo book mode only: the last update's slot
+    /// (`add-algo-book-update`).
+    pub fn algo_book(&self) -> PathBuf {
+        self.root.join("algo-book.json")
+    }
     /// The shared watchlist as last read from galata-markets: what a check
     /// uses when it cannot be read (`price-move-alerts`).
     pub fn watchlist(&self) -> PathBuf {

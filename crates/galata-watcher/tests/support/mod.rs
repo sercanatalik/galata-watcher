@@ -11,6 +11,9 @@
 //! | `GET /v1/candles?format=json` | [`Held::candles`]' bars inside `[from, to)` |
 //! | `GET /v1/algos` | [`Held::algos`], 404 when `None` |
 //! | `GET /v1/spot-pairs/{venue}` | [`Held::spot_pairs`]' answer for the venue, else 404 |
+//! | `GET /v1/strategies/{venue}/{alias}?period` | [`Held::strategies`]' answer for the period (`all` when none is asked), else 404 |
+//! | `GET /v1/strategies/{venue}/{alias}/{strategy}` | [`Held::instruments`]' answer, else one with no instruments |
+//! | `GET /v1/strategies/{venue}/{alias}/{strategy}/fills` | [`Held::strategy_fills`]' rows inside `[from, to)` |
 //!
 //! A history answer begins at the range asked or, for an account with a
 //! [`Held::reset`], at its reset where that is later, as a paper account's
@@ -58,6 +61,13 @@ pub struct Held {
     pub reset: BTreeMap<String, i64>,
     /// venue → `/v1/spot-pairs/{venue}`'s answer.
     pub spot_pairs: BTreeMap<String, Value>,
+    /// `venue/alias` → period (`24h`, `30d`, `all`) → the drill-down's
+    /// strategies, as `/v1/strategies/{venue}/{alias}` gives them.
+    pub strategies: BTreeMap<String, BTreeMap<String, Vec<Value>>>,
+    /// `venue/alias/strategy` → its instruments.
+    pub instruments: BTreeMap<String, Vec<Value>>,
+    /// `venue/alias/strategy` → its fills, each with `at_micros`.
+    pub strategy_fills: BTreeMap<String, Vec<Value>>,
     /// Path prefixes answered 500.
     pub refused: Vec<String>,
     /// How long each `/v1/candles` answer is held back, in ms, so a test can
@@ -135,7 +145,47 @@ pub async fn serve(held: Shared) -> String {
     let w = held.clone();
     let r = held.clone();
     let (al, sp) = (held.clone(), held.clone());
+    let (st, si, sf) = (held.clone(), held.clone(), held.clone());
     let app = Router::new()
+        .route(
+            "/v1/strategies/{venue}/{alias}",
+            get(move |Path((venue, alias)): Path<(String, String)>, Query(query): Query<Vec<(String, String)>>| {
+                let held = st.clone();
+                async move {
+                    let period = q(&query, "period").unwrap_or_else(|| "all".into());
+                    match held.lock().unwrap().strategies.get(&format!("{venue}/{alias}")).and_then(|p| p.get(&period)).cloned() {
+                        Some(strategies) => axum::Json(json!({"venue": venue, "alias": alias, "period": period, "strategies": strategies})).into_response(),
+                        None => (StatusCode::NOT_FOUND, format!("no account {venue}/{alias} is held\n")).into_response(),
+                    }
+                }
+            }),
+        )
+        .route(
+            "/v1/strategies/{venue}/{alias}/{strategy}",
+            get(move |Path((venue, alias, strategy)): Path<(String, String, String)>| {
+                let held = si.clone();
+                async move {
+                    let instruments = held.lock().unwrap().instruments.get(&format!("{venue}/{alias}/{strategy}")).cloned().unwrap_or_default();
+                    axum::Json(json!({"venue": venue, "alias": alias, "strategy": strategy, "instruments": instruments}))
+                }
+            }),
+        )
+        .route(
+            "/v1/strategies/{venue}/{alias}/{strategy}/fills",
+            get(move |Path((venue, alias, strategy)): Path<(String, String, String)>, Query(query): Query<Vec<(String, String)>>| {
+                let held = sf.clone();
+                async move {
+                    let rows: Vec<Value> = held
+                        .lock()
+                        .unwrap()
+                        .strategy_fills
+                        .get(&format!("{venue}/{alias}/{strategy}"))
+                        .map(|rows| rows.iter().filter(|r| inside(r, "at_micros", &query)).cloned().collect())
+                        .unwrap_or_default();
+                    axum::Json(json!({"venue": venue, "alias": alias, "strategy": strategy, "rows": rows}))
+                }
+            }),
+        )
         .route(
             "/v1/algos",
             get(move || {

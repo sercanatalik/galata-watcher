@@ -54,6 +54,10 @@ sends one alert, with its size and average price.
 off; it is on when left out. While it is off no summary is sent, and a slot
 that passed while it was off is not sent later.
 
+**Algo book update.** `algo_book` switches the hourly algo book update in
+the `algos` topic on or off; it is on when left out. While it is off no
+update is sent, and an hour that passed while it was off is not sent later.
+
 **Market update.** The markets the ten-minute update lists are the
 shared watchlist's Hyperliquid perpetuals, in its order, read from
 galata-markets: add or remove them in galata-desk, or through

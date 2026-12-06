@@ -340,6 +340,69 @@ watcher's galata-markets token needs paper reads, which galata-markets grants
 it. Each goes to the `algos` topic, and to nowhere while that topic has no
 thread (see [Topics](configuration.md#topics-a-quiet-phone)).
 
+## Algo book update
+
+Every hour on the hour in the digest's time zone, day and night, as a new
+message in the `algos` topic (`add-algo-book-update`): how the algos stand.
+It covers every account a registered algo trades on, enabled or not: a real
+account under `Live`, an algo's paper account under `Paper`. A paper account
+no algo names is left out.
+
+```text
+🤖 Algo book, 14:00
+PnL ($)  24h  30D  All
+Live    +120 +573 +610
+ a1     +120 +573 +610
+Paper    +70  +70  +87
+ a2     +100 +100 +104
+ a3      -30  -30  -17
+Positions ($)      Δ uPnL
+a1
+ BTC          +12.0k +480
+a2
+ ETH            -574   +3
+Last trades ($)
+a2
+ ETH 2h   -574 @1,451.2
+a1
+ BTC 5h +2,000 @61,240
+24h/30D realised; All with open.
+```
+
+- **PnL by strategy.** One row for each algo's strategy, as galata-markets'
+  strategy drill-down states it for the account the algo trades on, over
+  24 hours, 30 days and all of its history. What else the drill-down states
+  for a shared real account, orders placed by hand and opening holdings, is
+  no algo's and is left out. 24h and 30D are realised, with fees and funding; only All holds the open
+  positions' unrealised PnL as well. A paper account's All counts from its
+  last reset. A figure the drill-down does not state reads `n/a`.
+- **Live and Paper** are each the sum of the algos' strategies on that
+  side, one with no row included; `n/a` where a part is not stated. A side
+  on which no algo has traded is left out.
+- **A strategy holding nothing, with nothing over 24 hours, has no row.**
+  An hour in which no strategy has a row sends nothing.
+- **Positions** are each strategy's instruments with a size: its dollar
+  exposure (`Δ`) and its unrealised PnL (`uPnL`), which is where a strategy
+  that only holds shows its day.
+- **Last trades** are the three newest orders of the last 30 days across
+  those strategies, newest first, each run of one strategy's trades under
+  its name: the market, its age, its dollar size (bought positive) and its
+  average price. Fills of one order are one trade.
+- An account whose drill-down cannot be read is named in a line, its side's
+  total reads `n/a`, and the rest is sent. When the algo registry itself
+  cannot be read nothing is sent, and the next ask, five minutes later and
+  still inside the hour's ten minutes, tries again.
+
+It is sent within ten minutes of the hour's start or not at all, once, by
+`algo-book.json` on the data volume. `algo_book: false` in the configuration
+switches it off; it is on when absent. Like every algo message it goes to
+nowhere while the `algos` topic has no thread. The voice service keeps it
+and never says it. To see one now, in an hour's first ten minutes:
+
+```sh
+galata-watcher-poll --data var/data --algos   # exit 3: no hour due, or nothing to state
+```
+
 ## The deployment's health
 
 Every minute the watcher asks galata-markets' `/v1/health`, at `markets_url`,

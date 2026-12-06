@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from flows import _runner
+from flows.algos import send_the_algo_book_update
 from flows.digest import send_the_digest
 from flows.host import watch_the_host
 from flows.markets import send_the_market_update
@@ -152,6 +153,34 @@ def the_options_digest_is_sent_through_the_alert_rule_to_the_book_topic(tools):
     sent = [c for c in tools.calls("galata-notify") if "--alert-id" in c["argv"]]
     assert [c["argv"][c["argv"].index("--alert-id") + 1] for c in sent] == ["options-2026-11-30T08:00"]
     assert all(c["argv"][c["argv"].index("--topic") + 1] == "book" for c in sent)
+
+
+def the_algo_book_update_is_sent_through_the_alert_rule_to_the_algos_topic_as_a_new_message(tools):
+    tools.acts(
+        "galata-watcher-poll",
+        (0, alert_line("algo-book-2026-12-06T14:00", "algo_book", "Algo book, 14:00", topic="algos")),
+    )
+    assert send_the_algo_book_update() == "sent"
+    [call] = tools.calls("galata-watcher-poll")
+    assert call["argv"] == ["--data", str(_runner.DATA), "--algos"]
+    sent = [c for c in tools.calls("galata-notify") if "--alert-id" in c["argv"]]
+    assert [c["argv"][c["argv"].index("--alert-id") + 1] for c in sent] == ["algo-book-2026-12-06T14:00"]
+    assert all(c["argv"][c["argv"].index("--topic") + 1] == "algos" for c in sent)
+    # A new message each hour: never an edit of a standing one.
+    assert all("--standing" not in c["argv"] for c in sent)
+
+
+def an_algo_book_update_not_due_sends_nothing(tools):
+    tools.acts("galata-watcher-poll", (3, ""))
+    assert send_the_algo_book_update() == "not due"
+    assert tools.calls("galata-notify") == []
+
+
+def the_algo_book_update_is_asked_every_five_minutes():
+    from cereyan import Cron
+    from flows.algos import SCHEDULE
+
+    assert SCHEDULE == Cron("*/5 * * * *", timezone="UTC")
 
 
 def an_options_digest_not_due_sends_nothing(tools):
@@ -321,7 +350,7 @@ def every_run_that_can_execute_at_once_has_a_warm_engine_and_one_to_spare():
         for v in vars(importlib.import_module(f"flows.{p.stem}")).values()
         if isinstance(v, Flow)
     ]
-    assert len(flows) >= 9, sorted(f.name for f in flows)
+    assert len(flows) >= 10, sorted(f.name for f in flows)
     assert server.get("engine_scope") == "project", "engines serve one module each; warm_engines would need one per module"
     assert [f.name for f in flows if f.options.get("isolated")] == []
     unheld = [f.name for f in flows if f.holds_processor is False]

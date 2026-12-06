@@ -673,6 +673,19 @@ async fn an_unrecognised_summary_is_a_fixed_line_recorded_and_counted() {
 }
 
 #[tokio::test]
+async fn an_algo_book_update_is_kept_and_never_said() {
+    let v = voice(Mode::Answers, 2).await;
+    let s = start(&v.url, &[]);
+    for id in ["algo-book-1", "algo-book-2"] {
+        let e = s.take(&summary(id, "algo_book", "algos", "Algo book, 14:00\nPnL ($) 24h 30D All\nPaper +70 +70 +87")).await;
+        assert_eq!((e.script.as_str(), e.speak, e.clip), ("", false, None), "{id}");
+        assert_eq!(e.wording, Wording::Phrases);
+    }
+    // Not a message the rules could not read.
+    assert_eq!(s.health().await["today"]["unrecognised"], json!(0));
+}
+
+#[tokio::test]
 async fn a_market_update_is_spoken_only_when_it_says_something_new() {
     let v = voice(Mode::Answers, 2).await;
     let dir = tempfile::tempdir().unwrap();

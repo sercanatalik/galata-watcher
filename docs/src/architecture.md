@@ -83,6 +83,15 @@ minutes:
 galata-watcher-poll --data var/data --pnl   # exit 3: no slot due
 ```
 
+**The algo book update** states each algo's PnL, by its strategy on the
+account it trades on, live and paper, with each strategy's open
+positions and the last three trades, all from galata-markets' strategy
+drill-down (`/v1/strategies/{venue}/{alias}` and its strategy and fills
+levels) and its algo registry. It is sent at the start of every hour of the
+digest's time zone, with the PnL summary's grace; the last hour sent is kept
+in `algo-book.json` on the data volume. An hour with nothing to state is
+recorded there and sends nothing.
+
 **The market update** lists each Hyperliquid perpetual on the shared
 watchlist — read from galata-markets' `/v1/watchlist` at each update, the one
 list galata-desk and capture follow too —

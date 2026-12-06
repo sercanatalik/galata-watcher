@@ -57,6 +57,9 @@ pub enum Kind {
     AlgoTrade,
     /// An algo was enabled or disabled.
     AlgoSwitch,
+    /// The hourly algo book update: PnL by strategy, live and paper
+    /// (`add-algo-book-update`).
+    AlgoBook,
 }
 
 impl Kind {
@@ -82,7 +85,7 @@ impl Kind {
             Kind::Digest | Kind::PnlSummary | Kind::OptionsDigest => Topic::Book,
             Kind::HealthFinding | Kind::HealthRecovered | Kind::HealthUnreadable | Kind::HealthReadable => Topic::Ops,
             Kind::HostStatus | Kind::HostFinding | Kind::HostRecovered => Topic::Ops,
-            Kind::AlgoTrade | Kind::AlgoSwitch => Topic::Algos,
+            Kind::AlgoTrade | Kind::AlgoSwitch | Kind::AlgoBook => Topic::Algos,
         }
     }
 }
@@ -643,6 +646,7 @@ mod tests {
     fn algo_messages_go_to_the_algos_topic_and_say_what_was_traded() {
         assert_eq!(Kind::AlgoTrade.topic(), Topic::Algos);
         assert_eq!(Kind::AlgoSwitch.topic(), Topic::Algos);
+        assert_eq!(Kind::AlgoBook.topic(), Topic::Algos);
         assert_eq!(Topic::from_name("algos"), Some(Topic::Algos));
         let m = algo_trade_message("a1", "HYPE", Some("hyperliquid"), Side::Buy, d("15.61"), d("64.04"), Some(d("15.61")), false, 0);
         assert_eq!(m.plain(), "a1 bought 15.61 HYPE (hyperliquid) at 64.04\nposition 15.61 HYPE");
@@ -674,6 +678,9 @@ mod tests {
             ("host_status", "ops"),
             ("host_finding", "ops"),
             ("host_recovered", "ops"),
+            ("algo_trade", "algos"),
+            ("algo_switch", "algos"),
+            ("algo_book", "algos"),
         ];
         for (kind, topic) in cases {
             let k: Kind = serde_json::from_value(serde_json::json!(kind)).unwrap();
@@ -763,5 +770,6 @@ mod tests {
         assert_eq!(Kind::PriceMove.event_name(), "account.price_move");
         assert_eq!(Kind::AlgoTrade.event_name(), "account.algo_trade");
         assert_eq!(Kind::AlgoSwitch.event_name(), "account.algo_switch");
+        assert_eq!(Kind::AlgoBook.event_name(), "account.algo_book");
     }
 }

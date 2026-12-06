@@ -112,6 +112,7 @@ start within a minute.
   rule on run.failed x3 / run.completed --> galata-notify --liveness broken|ok
   cron digest time --> flow send-the-digest --> galata-watcher-poll --digest --> galata-notify
   cron every 15m --> flow send-the-pnl-summary --> galata-watcher-poll --pnl --> galata-notify
+  cron every 5m  --> flow send-the-algo-book-update --> galata-watcher-poll --algos --> galata-notify (hourly)
   cron every 10m --> flow send-the-market-update --> galata-watcher-poll --markets --> galata-notify
   cron every 5m  --> flow send-move-alerts --> galata-watcher-poll --moves --> galata-notify
   cron 1m  --> flow watch-the-services --> galata-watcher-poll --services --> galata-notify
@@ -124,7 +125,7 @@ start within a minute.
 |---|---|
 | `crates/galata-watcher` | Library: config, the galata-markets client, the stream's rules, levels, summaries, message text. Tested against recorded events and a local stand-in for galata-markets. |
 | `crates/galata-watcher-stream` | Follows the account stream and prints each alert as it happens; saves its place once the lane acknowledges it. |
-| `crates/galata-watcher-poll` | One scheduled check: the call levels and Hyperliquid positions near liquidation, printing new alerts, then saving state. `--digest`, `--pnl`, `--markets`, `--moves`, `--services` and `--host` make the daily digest, the quarter-hourly PnL summary, the ten-minute market update, the five-minute move alerts, the deployment's health and the host's instead. |
+| `crates/galata-watcher-poll` | One scheduled check: the call levels and Hyperliquid positions near liquidation, printing new alerts, then saving state. `--digest`, `--pnl`, `--algos`, `--markets`, `--moves`, `--services` and `--host` make the daily digest, the quarter-hourly PnL summary, the hourly algo book update, the ten-minute market update, the five-minute move alerts, the deployment's health and the host's instead. |
 | `crates/galata-notify` | Sends one message to Telegram, or edits the standing one it sent before under the same key (a paper algo's), and records whether it was delivered. |
 | `crates/galata-watcher-api` | Reads and writes the configuration, and lists alerts and health over HTTP. |
 | `lane/` | The [cereyan](https://github.com/sercanatalik/cereyan) project that schedules the checks and turns alerts into messages. It only spawns the binaries above. |

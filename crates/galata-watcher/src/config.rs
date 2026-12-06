@@ -121,6 +121,10 @@ pub struct Config {
     /// unless set to `false`.
     #[serde(default = "on")]
     pub options_digest: bool,
+    /// The hourly algo book update in the algos topic
+    /// (`add-algo-book-update`). On unless set to `false`.
+    #[serde(default = "on")]
+    pub algo_book: bool,
     /// The ten-minute market update. On unless set to `false`; nothing
     /// is sent while the watchlist is empty. **The watchlist is the shared
     /// one**, read from galata-markets (`dynamic-watchlist-on-bus`); a
@@ -195,6 +199,7 @@ const TOP_KEYS: &[&str] = &[
     "stop_alerts",
     "pnl_summary",
     "options_digest",
+    "algo_book",
     "market_update",
     // Accepted and ignored: an older galata-desk writes its watchlist here.
     "watchlist",
@@ -367,6 +372,15 @@ pub fn check(doc: &Value) -> Result<Checked, Vec<String>> {
         }
     };
 
+    let algo_book = match obj.get("algo_book") {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => {
+            problems.push("`algo_book`: must be true or false".into());
+            true
+        }
+    };
+
     let market_update = match obj.get("market_update") {
         None | Some(Value::Null) => true,
         Some(Value::Bool(b)) => *b,
@@ -448,6 +462,7 @@ pub fn check(doc: &Value) -> Result<Checked, Vec<String>> {
                 stop_alerts,
                 pnl_summary,
                 options_digest,
+                algo_book,
                 market_update,
                 move_alerts,
                 move_pct,
@@ -771,6 +786,20 @@ mod tests {
         assert!(!check(&off).unwrap().config.options_digest);
         off["options_digest"] = json!("sometimes");
         assert_eq!(check(&off).unwrap_err(), ["`options_digest`: must be true or false"]);
+    }
+
+    #[test]
+    fn the_algo_book_update_is_one_switch_on_by_default() {
+        let doc = valid();
+        assert!(check(&doc).unwrap().config.algo_book, "absent reads on");
+        let mut off = doc.clone();
+        off["algo_book"] = json!(false);
+        assert!(!check(&off).unwrap().config.algo_book);
+        off["algo_book"] = json!("hourly");
+        assert_eq!(check(&off).unwrap_err(), ["`algo_book`: must be true or false"]);
+        let mut earlier = serde_json::to_value(check(&doc).unwrap().config).unwrap();
+        earlier.as_object_mut().unwrap().remove("algo_book");
+        assert!(serde_json::from_value::<Config>(earlier).unwrap().algo_book, "a config.json without it");
     }
 
     #[test]

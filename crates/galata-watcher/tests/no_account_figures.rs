@@ -173,6 +173,55 @@ fn no_pnl_summary_names_the_address_or_the_account_value() {
     }
 }
 
+#[test]
+fn no_algo_book_update_names_the_address_or_the_account_value() {
+    use galata_watcher::algoupdate::{Book, Holding, Part, Strategy, Trade};
+    let value = account_value();
+    let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+    for _ in 0..300 {
+        let strategies: Vec<Strategy> = (0..rng.below(4) + 1)
+            .map(|i| {
+                let account = if rng.below(2) == 0 { AccountRef::new("hyperliquid", "acct") } else { AccountRef::new("paper", "p1") };
+                let holdings: Vec<Holding> = (0..rng.below(3))
+                    .map(|j| Holding {
+                        market: ["BTC", "ETH", "xyz:NVDA"][j as usize].into(),
+                        value: maybe_signed(&mut rng, 100_000),
+                        unrealised: maybe_signed(&mut rng, 10_000),
+                    })
+                    .collect();
+                Strategy {
+                    part: if account.venue == "paper" { Part::Paper } else { Part::Live },
+                    account,
+                    name: ["a1", "a2", "hyperliquid", "opening"][i as usize].into(),
+                    windows: [maybe_signed(&mut rng, 100_000), maybe_signed(&mut rng, 100_000), maybe_signed(&mut rng, 100_000)],
+                    holds: !holdings.is_empty(),
+                    holdings,
+                }
+            })
+            .collect();
+        let trades: Vec<Trade> = (0..rng.below(4))
+            .map(|i| Trade {
+                strategy: "a1".into(),
+                trade: galata_watcher::pnl::Trade {
+                    market: ["BTC", "ETH", "xyz:NVDA", "SOL"][i as usize].into(),
+                    side: if rng.below(2) == 0 { galata_watcher::alert::Side::Buy } else { galata_watcher::alert::Side::Sell },
+                    size: rng.dec(1_000),
+                    price: rng.dec(100_000),
+                    time_ms: 1_795_000_000_000 - rng.below(1_000_000_000),
+                    mark: None,
+                },
+            })
+            .collect();
+        let unreadable = if rng.below(4) == 0 { vec![AccountRef::new("hyperliquid", "acct")] } else { Vec::new() };
+        let book = Book { strategies, unreadable, trades };
+        let m = galata_watcher::algoupdate::message("14:00", &book, &Default::default(), 1_795_000_000_000);
+        for t in [m.plain(), m.html()] {
+            assert!(!t.to_lowercase().contains(&ME[2..]), "{t}");
+            assert!(!t.contains(value.as_str()), "{t} contains the account value {value}");
+        }
+    }
+}
+
 /// A signed amount up to `max`, or now and then none.
 fn maybe_signed(rng: &mut Rng, max: u64) -> Option<Decimal> {
     if rng.below(5) == 0 {

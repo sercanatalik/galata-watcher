@@ -2,7 +2,7 @@
 //! what is new.
 //!
 //! ```text
-//! galata-watcher-poll --data /data [--digest | --pnl | --options | --markets | --moves | --services | --host] [--markets-token-file /run/secrets/markets_token]
+//! galata-watcher-poll --data /data [--digest | --pnl | --algos | --options | --markets | --moves | --services | --host] [--markets-token-file /run/secrets/markets_token]
 //! ```
 //!
 //! Without a mode it judges the call levels. Take-profits, stop-losses and
@@ -16,7 +16,7 @@
 //! | code | meaning |
 //! |---|---|
 //! | 0 | alerts printed |
-//! | 3 | nothing new (for `--digest`: no digest due; for `--pnl` and `--markets`: no slot due; for `--moves`: no market moved; for `--services`: nothing new or recovered, health unanswered short of three asks, or no `markets_url`; for `--host`: nothing new or recovered and no status slot due, or the host never measured; for `--options`: no slot due, the digest switched off, or no measurement yet) |
+//! | 3 | nothing new (for `--digest`: no digest due; for `--pnl` and `--markets`: no slot due; for `--algos`: no hour due, the update switched off, no algos topic configured, or nothing to state; for `--moves`: no market moved; for `--services`: nothing new or recovered, health unanswered short of three asks, or no `markets_url`; for `--host`: nothing new or recovered and no status slot due, or the host never measured; for `--options`: no slot due, the digest switched off, or no measurement yet) |
 //! | 1 | broken: galata-markets or the data volume failed; nothing saved but health |
 //! | 2 | bad argument, invalid configuration, or no `markets_url` or token when one is needed |
 
@@ -25,6 +25,7 @@ use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use galata_watcher::alert::Alert;
+use galata_watcher::algoupdate;
 use galata_watcher::check::{self, CheckError};
 use galata_watcher::digest;
 use galata_watcher::host;
@@ -39,6 +40,7 @@ struct Args {
     data: String,
     digest: bool,
     pnl: bool,
+    algos: bool,
     options: bool,
     markets: bool,
     moves: bool,
@@ -51,6 +53,7 @@ fn parse_args() -> Result<Args, String> {
     let mut data = None;
     let mut digest = false;
     let mut pnl = false;
+    let mut algos = false;
     let mut options = false;
     let mut markets = false;
     let mut moves = false;
@@ -63,6 +66,7 @@ fn parse_args() -> Result<Args, String> {
             "--data" => data = it.next(),
             "--digest" => digest = true,
             "--pnl" => pnl = true,
+            "--algos" => algos = true,
             "--options" => options = true,
             "--markets" => markets = true,
             "--moves" => moves = true,
@@ -70,18 +74,19 @@ fn parse_args() -> Result<Args, String> {
             "--host" => host = true,
             "--markets-token-file" => markets_token_file = it.next().ok_or("--markets-token-file needs a path")?,
             "--help" | "-h" => {
-                return Err("usage: galata-watcher-poll --data DIR [--digest | --pnl | --options | --markets | --moves | --services | --host] [--markets-token-file PATH]".into());
+                return Err("usage: galata-watcher-poll --data DIR [--digest | --pnl | --algos | --options | --markets | --moves | --services | --host] [--markets-token-file PATH]".into());
             }
             other => return Err(format!("unknown argument `{other}`")),
         }
     }
-    if [digest, pnl, options, markets, moves, services, host].iter().filter(|on| **on).count() > 1 {
-        return Err("--digest, --pnl, --options, --markets, --moves, --services and --host are separate runs".into());
+    if [digest, pnl, algos, options, markets, moves, services, host].iter().filter(|on| **on).count() > 1 {
+        return Err("--digest, --pnl, --algos, --options, --markets, --moves, --services and --host are separate runs".into());
     }
     Ok(Args {
         data: data.ok_or("--data is required")?,
         digest,
         pnl,
+        algos,
         options,
         markets,
         moves,
@@ -191,6 +196,25 @@ async fn main() -> ExitCode {
                     return ExitCode::from(1);
                 }
                 ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                code(&e)
+            }
+        };
+    }
+
+    // The algo book update, every hour (`add-algo-book-update`). An hour with
+    // nothing to state is recorded and prints nothing.
+    if args.algos {
+        return match algoupdate::run(&galata, &paths, now).await {
+            Ok(None) => ExitCode::from(3),
+            Ok(Some(outcome)) => {
+                if let Err(e) = print(outcome.alert.as_slice()).and_then(|_| algoupdate::commit(&paths, &outcome)) {
+                    eprintln!("data: {e}");
+                    return ExitCode::from(1);
+                }
+                if outcome.alert.is_some() { ExitCode::SUCCESS } else { ExitCode::from(3) }
             }
             Err(e) => {
                 eprintln!("{e}");
