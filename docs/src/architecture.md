@@ -70,8 +70,7 @@ event arrives.
 
 **The PnL summary** gives each watched account's PnL over rolling 24h, 30D
 and all-time windows: Hyperliquid's as the venue states them (perps, spot and
-vaults), Derive's as the change in the subaccount's recorded value, labelled
-a value change. Then each open position's
+vaults), Derive's as the change in the subaccount's recorded value. Then each open position's
 24-hour PnL, computed as in the digest, a `Closed / other` line that
 makes the positions add up to the 24h figure, and the last three trades
 (fills of one order together, at their average price). It is sent for each slot at

@@ -254,7 +254,7 @@ async fn a_labelled_subaccount_heads_its_rows_by_its_label() {
     let a = pnl::run(&m, &paths, NOW).await.unwrap().expect("due").alert;
     // The grid's wide figures leave the label shortened, as any name is.
     assert!(a.text.contains("\nhedge bo… "), "its grid row: {}", a.text);
-    assert!(a.text.contains("Value change: hedge book"), "{}", a.text);
+    assert!(!a.text.contains("alue change"), "{}", a.text);
     assert!(a.text.contains("\nhedge book\n ETH "), "its positions group: {}", a.text);
     assert!(!a.text.contains("purse_s3"), "{}", a.text);
 }

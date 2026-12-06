@@ -218,7 +218,6 @@ pub fn message(v: &View) -> Message {
     let short = |d: Option<Decimal>| d.map_or("n/a".into(), daypnl::short);
     let mut rows = vec![vec!["PnL ($)".to_string(), "24h".into(), "30D".into(), "All".into()]];
     let mut totals: [Vec<Option<Decimal>>; 3] = Default::default();
-    let mut changes = Vec::new();
     for g in &order {
         let own: Vec<&Windows> = windows.iter().filter(|(a, _)| &group(a) == g).map(|(_, w)| w).collect();
         if own.is_empty() {
@@ -227,9 +226,6 @@ pub fn message(v: &View) -> Message {
         let w = [sum(own.iter().map(|w| w.day)), sum(own.iter().map(|w| w.month)), sum(own.iter().map(|w| w.all_time))];
         for (t, x) in totals.iter_mut().zip(w) {
             t.push(x);
-        }
-        if own.iter().any(|w| w.value_change) {
-            changes.push(g.clone());
         }
         rows.push(vec![g.clone(), short(w[0]), short(w[1]), short(w[2])]);
         for a in v.algos.iter().filter(|a| &a.book == g) {
@@ -241,9 +237,6 @@ pub fn message(v: &View) -> Message {
         rows.push(vec!["Total".into(), short(d), short(mo), short(al)]);
     }
     m = m.table_fit(rows, &[Align::Left, Align::Right, Align::Right, Align::Right], 1, fit);
-    if !changes.is_empty() {
-        notes.push(format!("{}: value change.", changes.join(", ")));
-    }
     if !v.algos.is_empty() {
         let names: Vec<&str> = v.algos.iter().map(|a| a.name.as_str()).collect();
         notes.push(format!("{}: 24h/30D realised; All with open.", names.join(", ")));

@@ -42,9 +42,6 @@ pub struct Summary {
     pub risk: Risk,
     /// What each warning line concerns.
     pub warnings: Vec<String>,
-    /// The books whose figures the summary notes are changes in value, not
-    /// profit and loss.
-    pub by_value: Vec<String>,
 }
 
 #[derive(PartialEq, Clone, Copy)]
@@ -69,7 +66,7 @@ pub fn parse(text: &str) -> Result<Summary, Unrecognised> {
     if !heading.starts_with("PnL summary, ") {
         return Err(bad(heading));
     }
-    let mut out = Summary { books: Vec::new(), total: None, positions: Vec::new(), risk: Risk::Absent, warnings: Vec::new(), by_value: Vec::new() };
+    let mut out = Summary { books: Vec::new(), total: None, positions: Vec::new(), risk: Risk::Absent, warnings: Vec::new() };
     let mut section = Section::None;
     let mut seen_pnl = false;
     // A sub-book's name over its positions, until a position follows it.
@@ -128,11 +125,6 @@ pub fn parse(text: &str) -> Result<Summary, Unrecognised> {
         }
         if line == "Last trades ($):" {
             section = Section::Trades;
-            continue;
-        }
-        if let Some(book) = line.strip_suffix(": value change.") {
-            out.by_value.push(book.to_string());
-            section = Section::None;
             continue;
         }
         if line.ends_with(": 24h/30D realised; All with open.") {
@@ -241,8 +233,6 @@ pub fn plan(text: &str, words: &Words, rng: &mut Rng) -> Result<Plan, Unrecognis
     let before = vec![say_key("pnl.open", &[], rng)?];
     let mut body = Vec::new();
     let mut facts = Vec::new();
-    // Books named whose figure is a change in value.
-    let mut valued_books: Vec<String> = Vec::new();
     let mut said_total = None;
     match total {
         Some(v) => match say::money(v) {
@@ -274,9 +264,6 @@ pub fn plan(text: &str, words: &Words, rng: &mut Rng) -> Result<Plan, Unrecognis
             let slots = [("book", book.clone()), ("dir", dir_word(d, rng)), ("amount", amount.clone().unwrap_or_else(|| negligible(rng)))];
             body.push(say_key("pnl.lead", &slots, rng)?);
             said_lead = Some(name.to_string());
-            if s.by_value.iter().any(|b| b == name) {
-                valued_books.push(book.clone());
-            }
             facts.push(Fact { subject: book, figure: Figure::Move, said: amount.clone(), dir: amount.as_ref().map(|_| d), note: "the book that contributed most to the total" });
             let drag = valued
                 .iter()
@@ -288,9 +275,6 @@ pub fn plan(text: &str, words: &Words, rng: &mut Rng) -> Result<Plan, Unrecognis
                 let amount = say::money(v).unwrap_or_else(|| negligible(rng));
                 let d = Dir::of(v);
                 body.push(say_key("pnl.drag", &[("book", book.clone()), ("dir", dir_word(d, rng)), ("amount", amount.clone())], rng)?);
-                if s.by_value.iter().any(|b| b == name) {
-                    valued_books.push(book.clone());
-                }
                 facts.push(Fact { subject: book, figure: Figure::Move, said: Some(amount), dir: Some(d), note: "a book pulling the other way" });
             }
         }
@@ -315,9 +299,6 @@ pub fn plan(text: &str, words: &Words, rng: &mut Rng) -> Result<Plan, Unrecognis
 
     // Risk, and warnings: the rules' own words however the body is worded.
     let mut after = Vec::new();
-    for book in &valued_books {
-        after.push(say_key("pnl.by_value", &[("book", book.clone())], rng)?);
-    }
     let unsigned = |v: f64, rng: &mut Rng| say::money(v).unwrap_or_else(|| negligible(rng));
     let said_risk = match &s.risk {
         Risk::Measured { gross, var, stale_min } => {
@@ -395,7 +376,6 @@ Algo\n HYPE +900 -30\n\
 Last trades ($):\n\
 5m BTC +2,000 @61,240 +5\n\
 40m ETH 3400C -1,200 @310.5 n/a\n\
-Options: value change.\n\
 algo1: 24h/30D realised; All with open.";
 
     fn every(text: &str) -> Vec<String> {
@@ -429,16 +409,6 @@ algo1: 24h/30D realised; All with open.";
         }
     }
 
-    #[test]
-    fn a_book_measured_by_value_is_said_to_be_when_it_is_named() {
-        // Options leads here and is noted as a value change.
-        let text = FULL.replace("Options +500 n/a +1,000", "Options +2,900 n/a +1,000").replace("Main +2,950", "Main +550");
-        all_say(&text, &["ptions book", "change in value"], &[]);
-        // Named, but without the note: nothing is added.
-        all_say(&text.replace("Options: value change.\n", ""), &["ptions book"], &["change in value"]);
-        // Noted, but another book is the one named.
-        all_say(FULL, &["ain book"], &["change in value"]);
-    }
 
     #[test]
     fn risk_not_measured_names_the_market_whatever_the_reason() {
