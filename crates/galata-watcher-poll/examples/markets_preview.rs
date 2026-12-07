@@ -41,7 +41,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let quotes = markets::quotes(&client, &watchlist, true, now).await?;
     let time = pnl::trade_time(now, now, &config.digest.zone);
-    let m = markets::message(&format!("{time} (test)"), &watchlist, &quotes);
+    let m = markets::message(&format!("{time} (test)"), &watchlist, &quotes, &config.market_classes);
     println!("{}", if plain { m.plain() } else { m.html() });
     Ok(())
 }

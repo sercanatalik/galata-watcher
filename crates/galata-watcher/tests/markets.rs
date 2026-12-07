@@ -79,7 +79,7 @@ async fn an_update_lists_each_watched_market_once_per_slot() {
     assert_eq!(a.kind, Kind::MarketUpdate);
     assert_eq!(
         a.text,
-        "Markets, 14:10\nlast 24h% H% L%\nNVDA 157.63 -2.32 -2.7 +0.5\nBTC 64,799 +0.29 -0.9 +1.4\nDELISTED n/a n/a n/a n/a"
+        "Markets, 14:10\nlast 24h% H% L%\nCrypto\nBTC 64,799 +0.29 -0.9 +1.4\nDELISTED n/a n/a n/a n/a\nStocks\nNVDA 157.63 -2.32 -2.7 +0.5"
     );
     assert_eq!(a.market, "", "the update names no market in the alert history");
     let html = a.html.as_deref().expect("sent as HTML");
@@ -116,8 +116,8 @@ async fn the_markets_are_asked_together_and_listed_in_the_watchlists_order() {
     let outcome = markets::run(&r.markets, &r.paths, NOW).await.unwrap().expect("the 14:10 slot is due");
     assert_eq!(
         outcome.alert.text,
-        "Markets, 14:10\nlast 24h% H% L%\nNVDA 157.63 -2.32 -2.7 +0.5\nBTC 64,799 +0.29 -0.9 +1.4\nDELISTED n/a n/a n/a n/a",
-        "the same rows, in the watchlist's order, whichever answers first"
+        "Markets, 14:10\nlast 24h% H% L%\nCrypto\nBTC 64,799 +0.29 -0.9 +1.4\nDELISTED n/a n/a n/a n/a\nStocks\nNVDA 157.63 -2.32 -2.7 +0.5",
+        "the same rows, by class and in the watchlist's order, whichever answers first"
     );
     let h = r.held.lock().unwrap();
     assert_eq!(h.asked_of("/v1/candles"), 4);
@@ -174,7 +174,7 @@ async fn a_market_with_only_hour_bars_a_day_ago_reads_the_last_hour_closed_by_th
     }
     let outcome = markets::run(&r.markets, &r.paths, NOW).await.unwrap().expect("the 14:10 slot is due");
     // No hour bar since a day ago states a high and low: no range.
-    assert_eq!(outcome.alert.text, "Markets, 14:10\nlast 24h% H% L%\nAMD 424.24 +1.01 n/a n/a");
+    assert_eq!(outcome.alert.text, "Markets, 14:10\nlast 24h% H% L%\nStocks\nAMD 424.24 +1.01 n/a n/a");
     let h = r.held.lock().unwrap();
     assert_eq!(h.asked_of("/v1/candles"), 3, "the minute bars, then the hours, then the range");
 }

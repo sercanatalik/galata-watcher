@@ -15,7 +15,7 @@
 //! market, not on the sum of them. It keeps its own `markets.json`, so it never writes
 //! another mode's state.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io;
 
 use rust_decimal::Decimal;
@@ -177,22 +177,63 @@ pub fn display_names(markets: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// The update: a header row, then one row per watched market in the
-/// watchlist's order. A market without a quote reads `n/a` throughout; one
-/// without a day-old price, or without bars over the day, reads `n/a` there.
-pub fn message(time: &str, markets: &[String], quotes: &HashMap<String, Quote>) -> Message {
+/// The asset classes the update groups markets under, in the update's order.
+pub const CLASSES: [&str; 7] = ["Crypto", "Indices", "Stocks", "Rates", "FX", "Commodities", "Other"];
+
+/// trade[XYZ] markets that are not single stocks, by class. Any other `xyz:`
+/// market is a stock; `market_classes` in the configuration says otherwise.
+const XYZ: [(&str, &[&str]); 4] = [
+    ("Indices", &["SP500", "XYZ100"]),
+    ("Rates", &["TLT"]),
+    ("FX", &["EUR", "JPY", "GBP"]),
+    ("Commodities", &["CL", "BRENTOIL", "GOLD", "SILVER"]),
+];
+
+/// A market's asset class: the configuration's, where it names one, else
+/// the built-in one. A main-dex market is crypto, a `para:` market rates, an
+/// `xyz:` market a stock unless [`XYZ`] says otherwise, and a market of any
+/// other dex other.
+pub fn class_of(market: &str, chosen: &BTreeMap<String, String>) -> &'static str {
+    if let Some(class) = chosen.get(market).and_then(|c| CLASSES.into_iter().find(|k| k == c)) {
+        return class;
+    }
+    match market.split_once(':') {
+        None => "Crypto",
+        Some(("para", _)) => "Rates",
+        Some(("xyz", name)) => XYZ.iter().find(|(_, names)| names.contains(&name)).map_or("Stocks", |(class, _)| class),
+        Some(_) => "Other",
+    }
+}
+
+/// The update: a header row, then the watched markets grouped by asset
+/// class, in [`CLASSES`]' order: each class's name on a row of its own, then
+/// one row per market of it, in the watchlist's order. A class nothing is
+/// watched in is left out. A market without a quote reads `n/a` throughout;
+/// one without a day-old price, or without bars over the day, reads `n/a`
+/// there.
+pub fn message(time: &str, markets: &[String], quotes: &HashMap<String, Quote>, chosen: &BTreeMap<String, String>) -> Message {
     let na = || "n/a".to_string();
     let header = ["", "last", "24h%", "H%", "L%"].map(String::from).to_vec();
-    let rows = markets.iter().zip(display_names(markets)).map(|(m, name)| {
+    let named: Vec<(&String, String)> = markets.iter().zip(display_names(markets)).collect();
+    let row = |m: &String, name: &String| {
         let quote = quotes.get(m);
         vec![
-            name,
+            name.clone(),
             quote.map_or_else(na, |q| last(q.last)),
             quote.and_then(Quote::change_pct).map_or_else(na, |d| pct(d, 2)),
             quote.and_then(Quote::high_pct).map_or_else(na, |d| pct(d, 1)),
             quote.and_then(Quote::low_pct).map_or_else(na, |d| pct(d, 1)),
         ]
-    });
+    };
+    let mut rows = vec![header];
+    for class in CLASSES {
+        let of: Vec<&(&String, String)> = named.iter().filter(|(m, _)| class_of(m, chosen) == class).collect();
+        if of.is_empty() {
+            continue;
+        }
+        rows.push(vec![class.to_string()]);
+        rows.extend(of.into_iter().map(|(m, name)| row(m, name)));
+    }
     Message::new()
         .icon("📈")
         .line(vec![bold(format!("Markets, {time}"))])
@@ -200,7 +241,7 @@ pub fn message(time: &str, markets: &[String], quotes: &HashMap<String, Quote>) 
         // the first line's last characters, and the header must still fit.
         // A row that would still be too wide has its market's name cut.
         .table_fit(
-            std::iter::once(header).chain(rows).collect(),
+            rows,
             &[Align::Left, Align::Right, Align::Right, Align::Right, Align::Right],
             1,
             Fit { width: WIDTH, shrink: 0 },
@@ -208,8 +249,8 @@ pub fn message(time: &str, markets: &[String], quotes: &HashMap<String, Quote>) 
 }
 
 /// The update's plain text; see [`message`].
-pub fn text(time: &str, markets: &[String], quotes: &HashMap<String, Quote>) -> String {
-    message(time, markets, quotes).plain()
+pub fn text(time: &str, markets: &[String], quotes: &HashMap<String, Quote>, chosen: &BTreeMap<String, String>) -> String {
+    message(time, markets, quotes, chosen).plain()
 }
 
 /// The update, if one is due. Saves nothing; see [`commit`].
@@ -224,7 +265,7 @@ pub async fn run(galata: &check::Markets, paths: &Paths, now_ms: u64) -> Result<
         return Ok(None);
     };
     let quotes = quotes(&galata.client()?, &watchlist, true, now_ms).await?;
-    let body = message(&slot.time, &watchlist, &quotes);
+    let body = message(&slot.time, &watchlist, &quotes, &config.market_classes);
     Ok(Some(Outcome {
         alert: Alert {
             id: format!("markets-{}", slot.id),
@@ -388,26 +429,74 @@ mod tests {
     }
 
     #[test]
-    fn each_watched_market_reads_last_change_and_range_in_the_watchlists_order() {
+    fn a_market_is_classed_by_its_dex_and_name_unless_the_configuration_says_otherwise() {
+        let none = BTreeMap::new();
+        for (market, class) in [
+            ("BTC", "Crypto"),
+            ("SOL", "Crypto"),
+            ("xyz:SP500", "Indices"),
+            ("xyz:XYZ100", "Indices"),
+            ("xyz:NVDA", "Stocks"),
+            ("xyz:ANT", "Stocks"),
+            ("xyz:TLT", "Rates"),
+            ("para:10Y", "Rates"),
+            ("xyz:EUR", "FX"),
+            ("xyz:CL", "Commodities"),
+            ("xyz:BRENTOIL", "Commodities"),
+            ("xyz:GOLD", "Commodities"),
+            ("flx:GOLD", "Other"),
+        ] {
+            assert_eq!(class_of(market, &none), class, "{market}");
+        }
+        let chosen = BTreeMap::from([("xyz:TLT".to_string(), "Stocks".to_string()), ("BTC".to_string(), "Bonds".to_string())]);
+        assert_eq!(class_of("xyz:TLT", &chosen), "Stocks");
+        assert_eq!(class_of("BTC", &chosen), "Crypto", "a class the update does not know is not used");
+    }
+
+    #[test]
+    fn markets_are_grouped_by_class_and_in_the_watchlists_order_within_one() {
+        let markets: Vec<String> = ["xyz:NVDA", "xyz:GOLD", "BTC", "xyz:AMD", "ETH"].map(String::from).to_vec();
+        let quotes = HashMap::from([
+            ("BTC".to_string(), quote("64798.5", Some("64609.0"))),
+            ("ETH".to_string(), quote("2400", Some("2400"))),
+            ("xyz:NVDA".to_string(), quote("157.615", Some("161.37"))),
+            ("xyz:AMD".to_string(), quote("427.46", Some("455.46"))),
+            ("xyz:GOLD".to_string(), quote("3753.6", Some("3803"))),
+        ]);
+        assert_eq!(
+            text("17:50", &markets, &quotes, &BTreeMap::new()),
+            "Markets, 17:50\nlast 24h% H% L%\n\
+             Crypto\nBTC 64,799 +0.29 n/a n/a\nETH 2,400 +0.00 n/a n/a\n\
+             Stocks\nNVDA 157.62 -2.33 n/a n/a\nAMD 427.46 -6.15 n/a n/a\n\
+             Commodities\nGOLD 3,753.6 -1.30 n/a n/a"
+        );
+        let chosen = BTreeMap::from([("xyz:GOLD".to_string(), "Other".to_string())]);
+        assert!(text("17:50", &markets, &quotes, &chosen).ends_with("\nOther\nGOLD 3,753.6 -1.30 n/a n/a"));
+    }
+
+    #[test]
+    fn each_watched_market_reads_last_change_and_range_under_its_class() {
         let markets: Vec<String> = ["xyz:NVDA", "BTC", "GONE", "NEW"].map(String::from).to_vec();
         let quotes = HashMap::from([
             ("BTC".to_string(), ranged("64798.5", Some("64609.0"), "65400", "63900")),
             ("xyz:NVDA".to_string(), ranged("157.615", Some("161.37"), "162.0", "156.9")),
             ("NEW".to_string(), quote("1.5", None)),
         ]);
-        let m = message("14:15", &markets, &quotes);
+        let m = message("14:15", &markets, &quotes, &BTreeMap::new());
         assert_eq!(
             m.plain(),
-            "Markets, 14:15\nlast 24h% H% L%\nNVDA 157.62 -2.33 -2.7 +0.5\nBTC 64,799 +0.29 -0.9 +1.4\nGONE n/a n/a n/a n/a\nNEW 1.5 n/a n/a n/a"
+            "Markets, 14:15\nlast 24h% H% L%\nCrypto\nBTC 64,799 +0.29 -0.9 +1.4\nGONE n/a n/a n/a n/a\nNEW 1.5 n/a n/a n/a\nStocks\nNVDA 157.62 -2.33 -2.7 +0.5"
         );
         assert_eq!(
             m.html(),
             "📈 <b>Markets, 14:15</b>\n\
              <blockquote><code>       last  24h%   H%   L%</code>\n\
-             <code>NVDA 157.62 -2.33 -2.7 +0.5</code>\n\
+             <code>Crypto</code>\n\
              <code>BTC  64,799 +0.29 -0.9 +1.4</code>\n\
              <code>GONE    n/a   n/a  n/a  n/a</code>\n\
-             <code>NEW     1.5   n/a  n/a  n/a</code></blockquote>"
+             <code>NEW     1.5   n/a  n/a  n/a</code>\n\
+             <code>Stocks</code>\n\
+             <code>NVDA 157.62 -2.33 -2.7 +0.5</code></blockquote>"
         );
     }
 
@@ -422,17 +511,22 @@ mod tests {
             ("xyz:EUR".to_string(), ranged("1.08525", Some("1.08168"), "1.0885", "1.0788")),
             ("xyz:AVERYLONGNAME".to_string(), ranged("123456.75", Some("50000"), "123456.75", "50000")),
         ]);
-        let m = message("06:20", &markets, &quotes);
+        let m = message("06:20", &markets, &quotes, &BTreeMap::new());
         assert_eq!(
             m.html(),
             "📈 <b>Markets, 06:20</b>\n\
              <blockquote><code>            last  24h%   H%   L%</code>\n\
+             <code>Crypto</code>\n\
              <code>BTC       44,732 -13.9  -15 +7.2</code>\n\
              <code>ETH      1,405.4 -9.80  -12 +6.3</code>\n\
-             <code>BRENTOIL  91.281 -1.15 -1.4 +1.6</code>\n\
+             <code>Stocks</code>\n\
+             <code>AVERYLO… 123,457  +147 +0.0 +147</code>\n\
+             <code>Rates</code>\n\
              <code>para:10Y  5.0205 -0.95 -1.1 +0.3</code>\n\
+             <code>FX</code>\n\
              <code>EUR       1.0853 +0.33 -0.3 +0.6</code>\n\
-             <code>AVERYLO… 123,457  +147 +0.0 +147</code></blockquote>"
+             <code>Commodities</code>\n\
+             <code>BRENTOIL  91.281 -1.15 -1.4 +1.6</code></blockquote>"
         );
         for row in m.html().lines().skip(1) {
             let inner = row.trim_start_matches("<blockquote>").trim_end_matches("</blockquote>");

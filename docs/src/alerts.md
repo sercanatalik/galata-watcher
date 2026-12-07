@@ -244,19 +244,29 @@ twice, even across a restart. `pnl_summary: false` turns it off.
 ## Market update
 
 Every ten minutes in the digest's time zone, day and night: each market on the watchlist with its last price, its change over
-24 hours, and where it sits in its range over the day, in the watchlist's
-order. The watchlist is the shared one, galata-markets' `/v1/watchlist`,
+24 hours, and where it sits in its range over the day, grouped by asset
+class. The watchlist is the shared one, galata-markets' `/v1/watchlist`,
 which galata-desk and capture follow too; its Hyperliquid perpetuals are
 listed, and its options are not.
 
 ```text
 📈 Markets, 14:10
          last  24h%   H%   L%
+Crypto
 BTC  64,798.5 +0.29 -0.9 +1.4
 ETH   3,100.5 +3.35 -0.2 +4.0
+Stocks
 NVDA   157.63 -2.32 -2.7 +0.5
 ```
 
+- **The classes** come in this order: Crypto, Indices, Stocks, Rates, FX,
+  Commodities, Other. A class nothing is watched in is left out, and the
+  markets of one class keep the watchlist's order. A main-dex market is
+  Crypto and a `para:` market Rates. An `xyz:` market is a stock, except
+  SP500 and XYZ100 (Indices), TLT (Rates), EUR, JPY and GBP (FX), and CL,
+  BRENTOIL, GOLD and SILVER (Commodities). A market of any other dex is
+  Other. `market_classes` in the [configuration](configuration.md) puts a
+  market in another class.
 - **24h%** is the change from the price 24 hours ago, to two places.
 - **H%** is how far the last is below its 24-hour high, and **L%** how far
   above its 24-hour low, to one place: `-0.9` and `+1.4` sit 0.9% under the
