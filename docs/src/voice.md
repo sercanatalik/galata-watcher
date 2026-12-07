@@ -25,7 +25,7 @@ at all unless publishing is turned on, and then only the spoken market clips
 | a late alert | the same, opening with how late | stored phrases |
 | service and host findings and recoveries, watcher broken and recovered | the message as written | as written |
 | hourly host status | one fixed line | stored phrases |
-| market update | the movers of at least 1% over 24 hours, biggest first, three or five of them; the leader with its price | the language model, or stored phrases |
+| market update | the movers of at least 1% over 24 hours across every asset class, biggest first, three or five of them; the leader with its price; the classes are not said | the language model, or stored phrases |
 | PnL summary | the day's total, the book that drives it, the book against it, the position moving most, gross and VaR, warnings | the language model, or stored phrases |
 | daily digest | positions and accounts, best and worst, positions without a stop-loss, the nearest liquidation, alert counts | the language model, or stored phrases |
 | options digest, and any message the rules cannot read | "… arrived and could not be read out", once | stored phrases |

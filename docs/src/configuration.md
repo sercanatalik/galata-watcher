@@ -5,7 +5,7 @@ The watcher keeps one configuration, read and written through the [API](api.md).
 **The configuration.** `version` and each level's `generation` are set by
 the API, and a writer's values for them are ignored. Leaving out
 `accounts`, `near_liquidation_pct` (2 to 50, default 15), `network`,
-`digest`, `stop_alerts`, `pnl_summary`, `market_update`, `move_alerts`,
+`digest`, `stop_alerts`, `pnl_summary`, `market_update`, `market_classes`, `move_alerts`,
 `move_pct` (0.5 to 10, default 1), `telegram_topics` or `levels` gives the default. A
 `watchlist` an older galata-desk still writes is accepted and ignored. `markets_url` is galata-markets' address, `http://` or `https://`:
 everything is read from it, so without it nothing is watched. Liquidation and
@@ -26,6 +26,7 @@ one is refused.
   "stop_alerts": true,
   "pnl_summary": true,
   "market_update": true,
+  "market_classes": { "xyz:TLT": "Rates" },
   "move_alerts": true,
   "move_pct": "1",
   "markets_url": "http://100.64.0.7:8780",
@@ -63,7 +64,11 @@ shared watchlist's Hyperliquid perpetuals, in its order, read from
 galata-markets: add or remove them in galata-desk, or through
 galata-markets' `/v1/watchlist`. `market_update` switches the update on or
 off; it is on when left out, and nothing is sent while the watchlist holds
-none.
+none. The update groups the markets by asset class (see
+[the update](alerts.md#market-update)); `market_classes` puts a market in
+another class than its built-in one, by its full name: `{"xyz:TLT":
+"Stocks"}`. A class is one of `Crypto`, `Indices`, `Stocks`, `Rates`, `FX`,
+`Commodities` and `Other`; any other is refused.
 
 **Move alerts.** `move_alerts` switches [move alerts](alerts.md#move-alerts)
 on or off for every perpetual on the shared watchlist; it is on when left out.

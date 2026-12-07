@@ -1,9 +1,12 @@
 //! The market update's script: the day's biggest movers.
 //!
-//! The update is a table of every watched market. The script ranks those
+//! The update is a table of every watched market, grouped by asset class;
+//! the classes are not said. The script ranks those
 //! whose 24-hour change is 1% or more by the size of the change, and names
 //! the first three, or five where the setting asks, biggest first, with the
 //! price of the biggest only. A market that moved less is not named.
+
+use galata_watcher::markets::CLASSES;
 
 use crate::alerts::Unrecognised;
 use crate::say::{self, Dir};
@@ -24,7 +27,8 @@ pub struct Row {
 }
 
 /// Read the update. Every line must be one the rules know: the heading, the
-/// header row, or a market's row of a price and three changes.
+/// header row, an asset class's name over its markets, or a market's row of a
+/// price and three changes. A class's name must have a market under it.
 pub fn parse(text: &str) -> Result<Vec<Row>, Unrecognised> {
     let bad = |why: String| Unrecognised(format!("market update: {why}"));
     let mut lines = text.lines();
@@ -37,7 +41,16 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Unrecognised> {
         return Err(bad(format!("header `{}`", header.join(" "))));
     }
     let mut rows = Vec::new();
+    // A class's name, until a market follows it.
+    let mut open_class: Option<&str> = None;
     for line in lines {
+        if CLASSES.contains(&line) {
+            if let Some(class) = open_class {
+                return Err(bad(format!("class `{class}` with no market")));
+            }
+            open_class = Some(line);
+            continue;
+        }
         let cells: Vec<&str> = line.split_whitespace().collect();
         let [market, last, change, high, low] = cells[..] else {
             return Err(bad(format!("row `{line}`")));
@@ -46,7 +59,11 @@ pub fn parse(text: &str) -> Result<Vec<Row>, Unrecognised> {
         if !(na(last) || say::is_price(last)) || [change, high, low].iter().any(|c| !(na(c) || say::change(c).is_some())) {
             return Err(bad(format!("row `{line}`")));
         }
+        open_class = None;
         rows.push(Row { market: market.to_string(), last: (!na(last)).then(|| last.to_string()), change: say::change(change) });
+    }
+    if let Some(class) = open_class {
+        return Err(bad(format!("class `{class}` with no market")));
     }
     if rows.is_empty() {
         return Err(bad("no market".into()));
@@ -274,6 +291,48 @@ mod tests {
     }
 
     #[test]
+    fn markets_grouped_by_class_read_as_the_same_rows() {
+        let flat = update(&TWELVE);
+        let grouped = update(&[
+            "Crypto", TWELVE[0], TWELVE[1], TWELVE[2],
+            "Indices", TWELVE[3],
+            "Stocks", TWELVE[7], TWELVE[8], TWELVE[9], TWELVE[10], TWELVE[11], TWELVE[12],
+            "FX", TWELVE[6],
+            "Commodities", TWELVE[4], TWELVE[5],
+        ]);
+        let by_market = |text: &str| {
+            let mut rows = parse(text).unwrap();
+            rows.sort_by(|a, b| a.market.cmp(&b.market));
+            rows
+        };
+        assert_eq!(by_market(&grouped), by_market(&flat));
+        for seed in 0..20 {
+            assert_eq!(said(&grouped, 3, seed), said(&flat, 3, seed), "the movers are the same, said alike");
+        }
+        assert!(!said(&grouped, 5, 1).contains("Crypto"), "a class is not said");
+    }
+
+    #[test]
+    fn the_watchers_own_update_reads_whole() {
+        use galata_watcher::markets::{Quote, text};
+        let watchlist: Vec<String> = ["BTC", "xyz:SP500", "xyz:NVDA", "para:10Y", "xyz:EUR", "xyz:GOLD", "flx:OIL", "xyz:GONE"].map(String::from).to_vec();
+        let quote = |last: &str, prev: &str| Quote { last: last.parse().unwrap(), prev_day: Some(prev.parse().unwrap()), high: None, low: None };
+        let quotes = std::collections::HashMap::from([
+            ("BTC".to_string(), quote("47462", "46340")),
+            ("xyz:SP500".to_string(), quote("7206.8", "7307.6")),
+            ("xyz:NVDA".to_string(), quote("129.81", "140.43")),
+            ("para:10Y".to_string(), quote("5.0129", "5.0422")),
+            ("xyz:EUR".to_string(), quote("1.0875", "1.0817")),
+            ("xyz:GOLD".to_string(), quote("3753.6", "3803")),
+            ("flx:OIL".to_string(), quote("80", "80")),
+        ]);
+        let sent = text("17:50", &watchlist, &quotes, &Default::default());
+        let rows = parse(&sent).unwrap_or_else(|e| panic!("{e:?}: {sent}"));
+        assert_eq!(rows.len(), watchlist.len(), "{sent}");
+        assert_eq!(movers(&rows, 1)[0].market, "NVDA");
+    }
+
+    #[test]
     fn an_altered_layout_or_an_unknown_line_is_unrecognised() {
         let good = update(&TWELVE);
         assert!(parse(&good).is_ok());
@@ -284,6 +343,11 @@ mod tests {
             format!("{good}\nVolumes are thin today."),
             format!("{good}\nBTC 61,240.5 down -9.6 +0.4"),
             "Markets, 14:30\nlast 24h% H% L%".to_string(),
+            update(&["Crypto"]),
+            update(&["Crypto", "Stocks", TWELVE[7]]),
+            update(&["Crypto", TWELVE[0], "Stocks"]),
+            update(&["Bonds", TWELVE[0]]),
+            update(&["crypto", TWELVE[0]]),
         ] {
             assert!(plan(&bad, 3, &words(), &mut Rng::new(1)).is_err(), "{bad}");
         }

@@ -132,6 +132,11 @@ pub struct Config {
     /// ignored.
     #[serde(default = "on")]
     pub market_update: bool,
+    /// The asset class the market update groups a market under, by market,
+    /// where the built-in class is not the one wanted: `{"xyz:TLT":
+    /// "Rates"}`. Each is one of [`crate::markets::CLASSES`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub market_classes: BTreeMap<String, String>,
     /// Alerts when a watched market moves `move_pct` from its pinned price.
     /// On unless set to `false`.
     #[serde(default = "on")]
@@ -201,6 +206,7 @@ const TOP_KEYS: &[&str] = &[
     "options_digest",
     "algo_book",
     "market_update",
+    "market_classes",
     // Accepted and ignored: an older galata-desk writes its watchlist here.
     "watchlist",
     "move_alerts",
@@ -390,6 +396,24 @@ pub fn check(doc: &Value) -> Result<Checked, Vec<String>> {
         }
     };
 
+    let mut market_classes = BTreeMap::new();
+    let classes = crate::markets::CLASSES.join(", ");
+    match obj.get("market_classes") {
+        None | Some(Value::Null) => {}
+        Some(Value::Object(by_market)) => {
+            for (market, class) in by_market {
+                match class.as_str().filter(|c| crate::markets::CLASSES.contains(c)) {
+                    Some(c) if !market.trim().is_empty() => {
+                        market_classes.insert(market.clone(), c.to_string());
+                    }
+                    Some(_) => problems.push("`market_classes`: a market must be named".into()),
+                    None => problems.push(format!("`market_classes.{market}`: must be one of {classes}")),
+                }
+            }
+        }
+        Some(_) => problems.push("`market_classes`: must be an object of market to class".into()),
+    }
+
     let move_alerts = match obj.get("move_alerts") {
         None | Some(Value::Null) => true,
         Some(Value::Bool(b)) => *b,
@@ -464,6 +488,7 @@ pub fn check(doc: &Value) -> Result<Checked, Vec<String>> {
                 options_digest,
                 algo_book,
                 market_update,
+                market_classes,
                 move_alerts,
                 move_pct,
                 levels,
@@ -886,6 +911,33 @@ mod tests {
         earlier["watchlist"] = json!(["BTC"]);
         let read = serde_json::from_value::<Config>(earlier).unwrap();
         assert!(read.market_update);
+    }
+
+    #[test]
+    fn a_markets_class_is_one_the_update_knows() {
+        let doc = valid();
+        assert!(check(&doc).unwrap().config.market_classes.is_empty(), "absent: the built-in classes");
+        let read = serde_json::to_value(check(&doc).unwrap().config).unwrap();
+        assert!(read.get("market_classes").is_none(), "{read}");
+
+        let mut set = doc.clone();
+        set["market_classes"] = json!({"xyz:TLT": "Rates", "xyz:ANT": "Other"});
+        let c = check(&set).unwrap().config;
+        assert_eq!(c.market_classes.get("xyz:TLT").map(String::as_str), Some("Rates"));
+        let again = serde_json::from_value::<Config>(serde_json::to_value(&c).unwrap()).unwrap();
+        assert_eq!(again.market_classes, c.market_classes, "saved and read back");
+
+        for (bad, problem) in [
+            (json!({"xyz:TLT": "Bonds"}), "`market_classes.xyz:TLT`: must be one of"),
+            (json!({"xyz:TLT": 3}), "`market_classes.xyz:TLT`: must be one of"),
+            (json!({" ": "Rates"}), "`market_classes`: a market must be named"),
+            (json!(["xyz:TLT"]), "`market_classes`: must be an object"),
+        ] {
+            let mut d = doc.clone();
+            d["market_classes"] = bad;
+            let problems = check(&d).unwrap_err();
+            assert!(problems.len() == 1 && problems[0].starts_with(problem), "{problems:?}");
+        }
     }
 
     #[test]
