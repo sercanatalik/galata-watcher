@@ -140,6 +140,11 @@ needs no token: galata-markets is on the tailnet only.
 - **A finding of kind `adopted` is said once and never recovered.** It states
   a position on an algo account taken as the hand's; health lowers no state
   for it. `services.json` marks it a note, so its going is silent.
+- **A finding of kind `resynced` is an algo message.** It states an algo's
+  position set to the venue's. Its identity ends in the resync's time, so a
+  later one in the same instrument is said again. It is an alert of kind
+  `algo_resync`, in the algos topic; with no algos thread it is recorded in
+  `alerts.jsonl` as unrouted and still marked said.
 - **An unanswered galata-markets is counted.** After three asks in a row it
   is said once, and once again when it answers. Meanwhile nothing is alerted
   or recovered. It is not the watcher's own "broken", which is about the

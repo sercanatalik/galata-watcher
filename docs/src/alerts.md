@@ -12,8 +12,8 @@ Every message goes to the Telegram chat in the
 a group with [topics](configuration.md#topics-a-quiet-phone): fills,
 liquidations, near liquidation and call levels to `risk`, the market update
 and move alerts to `markets`, the PnL summary and the digest to `book`, and
-health, the deployment's and the host's, to `ops`, and each algo's trades
-and switches to `algos`. Fills, liquidations and a Derive subaccount's
+health, the deployment's and the host's, to `ops`, and each algo's trades,
+switches and resyncs to `algos`. Fills, liquidations and a Derive subaccount's
 near liquidation come from galata-markets' live account stream and are sent
 within seconds; call levels, and a Hyperliquid position's near liquidation
 (against its market's mark), are judged every minute; the summaries are sent
@@ -429,6 +429,15 @@ the record's judge.
   a fault: galata-exec found a position no algo holds and now reconciles
   around it, sending no order. It is said once, marked ℹ️, never folded into
   a burst, and nothing is sent when the position is closed.
+- **An algo's position resynced to the venue's** is a statement too, and
+  the algo's matter (`alert-on-algo-resync`): someone traded by hand in an
+  instrument only that algo trades, so galata-exec gave the trade to the
+  algo and the algo reset that leg. No order was sent. It goes to `algos`,
+  never to `ops`: one message naming the account, the algo, the instrument,
+  the time and whether a hand fill or an adoption made it, with no size or
+  price. Several fills between two checks are one message; a later hand
+  trade in the same instrument is another. Nothing is sent when health stops
+  stating it, and nothing at all while the `algos` topic has no thread.
 
 If galata-markets does not answer three times in a row, the watcher sends
 **the deployment's health cannot be read**, once, with the last error, and

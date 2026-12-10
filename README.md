@@ -18,6 +18,8 @@ It sends a message when:
 - a market on the shared watchlist moves 1% (or a step you set) from where
   it was last pinned;
 - an algo trades on its paper account, or is enabled or disabled;
+- an algo's position is set to the venue's after a hand trade in an
+  instrument only it trades (topic `algos`);
 - a service of the deployment, or the host it runs on, needs attention.
 
 It also sends a daily digest, a PnL summary every quarter of an hour through

@@ -15,6 +15,11 @@
 //! - **A finding of kind [`NOTE_KIND`] is a statement, not a fault**: a
 //!   position on an algo account adopted as the hand's. It is said once, as
 //!   itself and never in a burst, and nothing is said when it goes.
+//! - **A finding of kind [`RESYNC_KIND`] is a statement too, and an algo's
+//!   matter** (`alert-on-algo-resync`): an algo's position in an instrument
+//!   only it trades was set to the venue's. It is said once per identity in
+//!   the algos topic, never in ops, and nothing is said when it goes. With
+//!   no algos topic it is recorded as unrouted and not printed.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -22,7 +27,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::alert::{Alert, Kind, utc};
+use crate::alert::{Alert, Kind, Topic, utc};
 use crate::check::{self, CheckError};
 use crate::files::{self, Paths};
 use crate::message::{Message, bold, code, text};
@@ -34,6 +39,11 @@ pub const UNREADABLE_AFTER: u32 = 3;
 /// The kind of a finding that states something and reports no fault
 /// (`adopt-hand-positions-on-algo-accounts`): health lowers no state for it.
 pub const NOTE_KIND: &str = "adopted";
+/// The kind of a statement that an algo's position was resynced to the
+/// venue's (`alert-on-algo-resync`): no fault either, and said in the algos
+/// topic. Its identity ends in the resync's time, so a later resync of the
+/// same instrument is a new statement.
+pub const RESYNC_KIND: &str = "resynced";
 /// How long one ask may take.
 pub const ASK_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -90,6 +100,10 @@ pub struct Alerted {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Outcome {
     pub alerts: Vec<Alert>,
+    /// Algo messages made while no algos topic is configured: recorded in
+    /// the alert history as unrouted and never printed, so that none reaches
+    /// General. Filled by [`run`]; [`step`] leaves it empty.
+    pub unrouted: Vec<Alert>,
     pub state: ServicesState,
 }
 
@@ -135,7 +149,7 @@ pub fn step(before: &ServicesState, asked: Result<Judgement, String>, now_ms: u6
                     &message,
                 ));
             }
-            return Outcome { alerts, state };
+            return Outcome { alerts, unrouted: Vec::new(), state };
         }
     };
     state.failures = 0;
@@ -166,7 +180,22 @@ pub fn step(before: &ServicesState, asked: Result<Judgement, String>, now_ms: u6
         .map(|(_, (service, f))| (*service, *f))
         .collect();
     // A statement is said as itself, whatever else is new.
-    let (notes, faults): (Vec<_>, Vec<_>) = new.iter().copied().partition(|(_, f)| f.kind == NOTE_KIND);
+    let (resyncs, new_health): (Vec<_>, Vec<_>) = new.iter().copied().partition(|(_, f)| f.kind == RESYNC_KIND);
+    let (notes, faults): (Vec<_>, Vec<_>) = new_health.into_iter().partition(|(_, f)| f.kind == NOTE_KIND);
+    // A resync is the algo's matter: its own kind, in the algos topic.
+    for (service, f) in &resyncs {
+        let message = Message::new()
+            .icon("ℹ️")
+            .line(vec![bold("Algo position resynced")])
+            .line(vec![text(f.observed.clone())]);
+        alerts.push(health_alert(
+            format!("algo-resync-{}", f.id),
+            Kind::AlgoResync,
+            service,
+            now_ms,
+            &message,
+        ));
+    }
     for (service, f) in &notes {
         let message = Message::new()
             .icon("ℹ️")
@@ -217,7 +246,7 @@ pub fn step(before: &ServicesState, asked: Result<Judgement, String>, now_ms: u6
                 service: service.to_string(),
                 observed: f.observed.clone(),
                 at_ms: now_ms,
-                note: f.kind == NOTE_KIND,
+                note: f.kind == NOTE_KIND || f.kind == RESYNC_KIND,
             },
         );
     }
@@ -234,7 +263,8 @@ pub fn step(before: &ServicesState, asked: Result<Judgement, String>, now_ms: u6
             continue;
         };
         if said.note {
-            // The hand closed its position: nothing was wrong, nothing recovers.
+            // The hand closed its position, or a resync's statement ran
+            // out: nothing was wrong, nothing recovers.
             continue;
         }
         let message = Message::new()
@@ -250,7 +280,7 @@ pub fn step(before: &ServicesState, asked: Result<Judgement, String>, now_ms: u6
             &message,
         ));
     }
-    Outcome { alerts, state }
+    Outcome { alerts, unrouted: Vec::new(), state }
 }
 
 /// Ask galata-markets for the deployment's health.
@@ -281,11 +311,24 @@ pub async fn run(paths: &Paths, now_ms: u64) -> Result<Option<Outcome>, CheckErr
     let before: ServicesState = files::read_json(&paths.services())
         ?
         .unwrap_or_default();
-    Ok(Some(step(&before, ask(url).await, now_ms)))
+    let mut outcome = step(&before, ask(url).await, now_ms);
+    // No algos topic, no algo message (`add-algo-trade-alerts`, design D5):
+    // it is still counted as said, so the topic set later replays nothing.
+    if !config.telegram_topics.contains_key(&Topic::Algos) {
+        let (unrouted, alerts) = outcome.alerts.into_iter().partition(|a| a.kind.topic() == Topic::Algos);
+        outcome.alerts = alerts;
+        outcome.unrouted = unrouted;
+    }
+    Ok(Some(outcome))
 }
 
-/// Keep what was said, once it is out.
+/// Keep what was said, once it is out, and record what had no topic.
 pub fn commit(paths: &Paths, outcome: &Outcome) -> io::Result<()> {
+    for a in &outcome.unrouted {
+        let mut line = serde_json::to_value(a).map_err(io::Error::other)?;
+        line["unrouted"] = serde_json::json!(true);
+        files::append_line(&paths.alerts(), &line)?;
+    }
     files::write_json(&paths.services(), &outcome.state)
 }
 
@@ -458,6 +501,138 @@ mod tests {
         assert!(minute(&again, NOW + 180_000).await.is_empty());
         let kept: ServicesState = files::read_json(&again.services()).unwrap().unwrap();
         assert!(kept.alerted.is_empty());
+    }
+
+    /// A judgement of one service that is well and states these resyncs of
+    /// `a1`'s GOLD, each by its time in ms, beside these other findings.
+    fn resynced(times: &[u64], faults: &[(&str, &str)]) -> String {
+        let mut findings: Vec<serde_json::Value> = times
+            .iter()
+            .map(|t| {
+                serde_json::json!({
+                    "id": format!("exec:example/resynced/acct_s1/GOLD/{t}"), "kind": "resynced",
+                    "observed": "on acct_s1, a1's GOLD position was set to the venue's after a hand fill at 2026-12-05 21:00:00 UTC: no order was sent",
+                    "expected": "nothing to do: a1 trades on from the venue's position",
+                })
+            })
+            .collect();
+        findings.extend(faults.iter().map(|(id, observed)| serde_json::json!({"id": id, "kind": "fault", "observed": observed, "expected": "well"})));
+        serde_json::json!({
+            "at_micros": 1, "state": "well",
+            "services": [{"service": "exec:example", "state": "well", "reported_at_micros": 1, "findings": findings}]
+        })
+        .to_string()
+    }
+
+    /// A volume whose configuration names the algos topic.
+    fn volume_with_algos(url: &str) -> (tempfile::TempDir, Paths) {
+        let (dir, paths) = volume(Some(url));
+        set_algos_topic(&paths);
+        (dir, paths)
+    }
+
+    fn set_algos_topic(paths: &Paths) {
+        let at = paths.config();
+        let mut config: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&at).unwrap()).unwrap();
+        config["telegram_topics"] = serde_json::json!({"algos": 77});
+        std::fs::write(&at, config.to_string()).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_resync_is_one_algo_message_said_once_across_a_restart() {
+        let markets = Markets::serving(&resynced(&[1_000], &[])).await;
+        let (dir, paths) = volume_with_algos(&markets.url);
+
+        let first = minute(&paths, NOW).await;
+        assert_eq!(first.len(), 1);
+        assert_eq!((first[0].kind, first[0].kind.topic()), (Kind::AlgoResync, Topic::Algos));
+        let html = first[0].html.clone().unwrap();
+        for words in ["acct_s1", "a1's GOLD", "after a hand fill", "2026-12-05 21:00:00 UTC", "no order was sent"] {
+            assert!(first[0].text.contains(words), "{words}: {}", first[0].text);
+            assert!(html.contains(words) || html.contains(&words.replace('\'', "&#39;")), "{words}: {html}");
+        }
+        assert!(!first[0].text.contains("🔴") && !first[0].text.contains("expected"), "{}", first[0].text);
+        assert!(first[0].size.is_none() && first[0].price.is_none(), "no size, no price");
+
+        // It stands for an hour, and the watcher restarts: nothing more.
+        assert!(minute(&paths, NOW + 60_000).await.is_empty());
+        let again = Paths::new(dir.path());
+        assert!(minute(&again, NOW + 3_600_000).await.is_empty());
+
+        // The statement goes: nothing recovers, and it is forgotten.
+        markets.answer(200, &judgement(&[]));
+        assert!(minute(&again, NOW + 3_660_000).await.is_empty());
+        let kept: ServicesState = files::read_json(&again.services()).unwrap().unwrap();
+        assert!(kept.alerted.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_newer_resync_of_the_same_instrument_is_one_more_message() {
+        let markets = Markets::serving(&resynced(&[1_000], &[])).await;
+        let (_dir, paths) = volume_with_algos(&markets.url);
+        assert_eq!(minute(&paths, NOW).await.len(), 1);
+
+        // Health states the newest only: the old identity goes, silently.
+        markets.answer(200, &resynced(&[2_000], &[]));
+        let second = minute(&paths, NOW + 60_000).await;
+        assert_eq!(second.len(), 1, "{second:?}");
+        assert_eq!(second[0].kind, Kind::AlgoResync);
+        assert_ne!(second[0].id, "algo-resync-exec:example/resynced/acct_s1/GOLD/1000");
+        assert!(minute(&paths, NOW + 120_000).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_resync_beside_a_fault_is_no_ops_message_and_never_in_a_burst() {
+        let markets = Markets::serving(&resynced(&[1_000], &[("exec:example/x", "the account stream is down")])).await;
+        let (_dir, paths) = volume_with_algos(&markets.url);
+        let out = minute(&paths, NOW).await;
+        assert_eq!(out.len(), 2, "{out:?}");
+        let ops: Vec<&Alert> = out.iter().filter(|a| a.kind.topic() == Topic::Ops).collect();
+        assert_eq!(ops.len(), 1);
+        assert!(ops[0].text.contains("the account stream is down") && !ops[0].text.contains("GOLD"), "{}", ops[0].text);
+
+        // Five faults and a resync: no burst, and the resync as itself.
+        let finding = |id: &str, kind: &str| Finding { id: id.into(), kind: kind.into(), observed: format!("{id} observed"), expected: "well".into() };
+        let mut findings: Vec<Finding> = (0..BURST).map(|n| finding(&format!("s/fault/{n}"), "k")).collect();
+        findings.push(finding("s/resynced/acct_s1/GOLD/1", RESYNC_KIND));
+        let asked = Judgement { at_micros: 1, services: vec![ServiceHealth { service: "s".into(), findings }] };
+        let out = step(&ServicesState::default(), Ok(asked), NOW);
+        assert_eq!(out.alerts.len(), BURST + 1);
+        assert!(out.alerts.iter().all(|a| !a.text.contains("at once")));
+        assert_eq!(out.alerts.iter().filter(|a| a.kind == Kind::AlgoResync).count(), 1);
+    }
+
+    #[tokio::test]
+    async fn without_an_algos_topic_a_resync_is_unrouted_and_never_sent_later() {
+        let markets = Markets::serving(&resynced(&[1_000], &[])).await;
+        let (_dir, paths) = volume(Some(&markets.url));
+
+        let outcome = run(&paths, NOW).await.unwrap().expect("configured");
+        assert!(outcome.alerts.is_empty(), "nothing is printed: {:?}", outcome.alerts);
+        assert_eq!(outcome.unrouted.len(), 1);
+        commit(&paths, &outcome).unwrap();
+        let history = std::fs::read_to_string(paths.alerts()).unwrap();
+        let lines: Vec<serde_json::Value> = history.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(lines.len(), 1, "{history}");
+        assert_eq!((&lines[0]["unrouted"], &lines[0]["kind"]), (&serde_json::json!(true), &serde_json::json!("algo_resync")));
+
+        // The topic is set afterwards: the old resync is not sent.
+        set_algos_topic(&paths);
+        assert!(minute(&paths, NOW + 60_000).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_resync_still_stated_when_health_answers_again_is_sent_once() {
+        let markets = Markets::serving("").await;
+        markets.answer(503, "");
+        let (_dir, paths) = volume_with_algos(&markets.url);
+        for n in 0..2 {
+            assert!(minute(&paths, NOW + n * 60_000).await.is_empty(), "unreadable: nothing about a resync");
+        }
+        markets.answer(200, &resynced(&[1_000], &[]));
+        let out = minute(&paths, NOW + 120_000).await;
+        assert_eq!(out.iter().filter(|a| a.kind == Kind::AlgoResync).count(), 1, "{out:?}");
+        assert!(minute(&paths, NOW + 180_000).await.is_empty());
     }
 
     #[test]
