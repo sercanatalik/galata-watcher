@@ -51,7 +51,8 @@ pub fn is_alert(kind: Kind) -> bool {
     )
 }
 
-/// Whether a kind is a health or host message, said as worded.
+/// Whether a kind is a health or host message, said as worded. A resync of
+/// an algo's instrument is worded by health, so it is said the same way.
 pub fn is_health(kind: Kind) -> bool {
     matches!(
         kind,
@@ -62,6 +63,7 @@ pub fn is_health(kind: Kind) -> bool {
             | Kind::HostStatus
             | Kind::HostFinding
             | Kind::HostRecovered
+            | Kind::AlgoResync
     )
 }
 

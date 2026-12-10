@@ -88,6 +88,7 @@
   "kind.host_recovered": ["A host message"],
   "kind.algo_trade": ["An algo trade"],
   "kind.algo_book": ["An algo book update"],
+  "kind.algo_resync": ["An algo resync"],
   "algos.open": ["Algo book.", "Here's how the algos stand.", "Algo update."],
   "algos.none": ["No algo has anything to report."],
   "algos.day": ["{Algo} is {dir} {amount} realised over twenty-four hours.", "{Algo} has realised {dir} {amount} over twenty-four hours."],
