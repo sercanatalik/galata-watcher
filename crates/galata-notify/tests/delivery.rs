@@ -543,3 +543,35 @@ fn an_unknown_delivery_mode_exits_2_and_sends_nothing() {
     assert!(stderr.contains("notify/delivery"));
     assert_eq!(count.load(Ordering::SeqCst), 0);
 }
+
+#[test]
+fn many_at_once_each_record_a_whole_line() {
+    let data = Data::new();
+    data.delivery("silent");
+    let (base, _, _) = telegram(|_| true);
+    let d = data.dir.path().to_path_buf();
+    let children: Vec<_> = (0..40)
+        .map(|i| {
+            let mut child = Command::new(env!("CARGO_BIN_EXE_galata-notify"))
+                .args(["--data", d.to_str().unwrap(), "--api-base", &base, "--alert-id", &format!("burst-{i}"), "--topic", "ops"])
+                .env_clear()
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            child.stdin.take().unwrap().write_all(b"a message").unwrap();
+            child
+        })
+        .collect();
+    for mut child in children {
+        assert!(child.wait().unwrap().success());
+    }
+    let text = std::fs::read_to_string(d.join("notify/deliveries.jsonl")).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 40, "one line per message");
+    for line in lines {
+        let v: Value = serde_json::from_str(line).unwrap_or_else(|e| panic!("not one record: {e}: {line}"));
+        assert_eq!(v["held"], true);
+    }
+}

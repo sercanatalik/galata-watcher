@@ -544,9 +544,14 @@ fn record_line(data: &Path, alert_id: &str, topic: Option<&str>, route: &Route, 
         skipped: route.skipped,
         held,
     })?;
+    // One write of the whole line, newline included: two galata-notify
+    // processes appending at once (a burst of messages, held or sent) then
+    // land as two whole lines. Written as the record and then its newline,
+    // they interleaved, and the reader lost both records.
+    let mut whole = line.into_bytes();
+    whole.push(b'\n');
     let mut f = fs::OpenOptions::new().create(true).append(true).open(dir.join("deliveries.jsonl"))?;
-    f.write_all(line.as_bytes())?;
-    f.write_all(b"\n")?;
+    f.write_all(&whole)?;
     f.sync_all()
 }
 
