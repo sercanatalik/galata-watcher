@@ -95,6 +95,42 @@ impl Paths {
     pub fn broken_flag(&self) -> PathBuf {
         self.root.join("notify").join("broken")
     }
+    /// Written by the lane's launcher only, at every start: `send` or
+    /// `silent`. Read by galata-notify and the API; never written by the
+    /// API.
+    pub fn delivery(&self) -> PathBuf {
+        self.root.join("notify").join("delivery")
+    }
+}
+
+/// How the lane delivers its messages, as its launcher last wrote it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Delivering {
+    Send,
+    Silent,
+}
+
+impl Delivering {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Delivering::Send => "send",
+            Delivering::Silent => "silent",
+        }
+    }
+}
+
+/// `notify/delivery`: absent reads as sending, as every lane did before
+/// silent delivery; anything but `send` or `silent` is an error.
+pub fn delivering(paths: &Paths) -> io::Result<Delivering> {
+    match fs::read_to_string(paths.delivery()) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Delivering::Send),
+        Err(e) => Err(e),
+        Ok(s) => match s.trim() {
+            "send" => Ok(Delivering::Send),
+            "silent" => Ok(Delivering::Silent),
+            other => Err(io::Error::other(format!("notify/delivery reads `{other}`; it must be `send` or `silent`"))),
+        },
+    }
 }
 
 /// Replace `path` with `bytes` so a reader sees the old file or the new one,

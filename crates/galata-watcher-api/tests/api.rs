@@ -350,8 +350,8 @@ async fn alerts_are_listed_newest_first_with_delivery_state() {
     for a in [alert("old", Kind::StopLoss, 10), alert("late", Kind::StopLoss, 20), alert("lvl", Kind::Level, 30), alert("lvl", Kind::Level, 30)] {
         files::append_line(&api.paths.alerts(), &a).unwrap();
     }
-    files::append_line(&api.paths.deliveries(), &Delivery { alert_id: "late".into(), delivered: true, at_ms: 21, error: None }).unwrap();
-    files::append_line(&api.paths.deliveries(), &Delivery { alert_id: "lvl".into(), delivered: false, at_ms: 31, error: Some("429".into()) }).unwrap();
+    files::append_line(&api.paths.deliveries(), &Delivery { alert_id: "late".into(), delivered: true, at_ms: 21, error: None, held: false }).unwrap();
+    files::append_line(&api.paths.deliveries(), &Delivery { alert_id: "lvl".into(), delivered: false, at_ms: 31, error: Some("429".into()), held: false }).unwrap();
 
     let (status, _, body) = api.get("/alerts?since=15").await;
     assert_eq!(status, StatusCode::OK);
@@ -380,4 +380,35 @@ async fn health_reports_the_last_success_and_error() {
     assert_eq!(body["last_ok_ms"], 100);
     assert_eq!(body["last_error"], "venue: no connection");
     assert_eq!(body["config_version"], 1);
+}
+
+// Silent delivery.
+
+#[tokio::test]
+async fn health_says_send_with_no_delivery_file_and_silent_when_the_launcher_wrote_it() {
+    let api = Api::with_config(1);
+    assert_eq!(api.get("/health").await.2["delivery"], "send");
+    std::fs::create_dir_all(api.paths.delivery().parent().unwrap()).unwrap();
+    std::fs::write(api.paths.delivery(), "silent\n").unwrap();
+    assert_eq!(api.get("/health").await.2["delivery"], "silent");
+}
+
+#[tokio::test]
+async fn a_held_alert_is_listed_held_and_not_delivered() {
+    let api = Api::with_config(1);
+    files::append_line(&api.paths.alerts(), &alert("h", Kind::StopLoss, 20)).unwrap();
+    files::append_line(&api.paths.deliveries(), &Delivery { alert_id: "h".into(), delivered: false, at_ms: 21, error: None, held: true }).unwrap();
+    let (_, _, body) = api.get("/alerts").await;
+    let row = &body["alerts"][0];
+    assert_eq!((row["id"].as_str(), row["delivered"].as_bool(), row["held"].as_bool()), (Some("h"), Some(false), Some(true)));
+}
+
+#[tokio::test]
+async fn a_configuration_save_leaves_a_silent_lane_silent() {
+    let api = Api::with_config(7);
+    std::fs::create_dir_all(api.paths.delivery().parent().unwrap()).unwrap();
+    std::fs::write(api.paths.delivery(), "silent\n").unwrap();
+    assert_eq!(api.put(Some("\"7\""), config()).await.0, StatusCode::OK);
+    assert_eq!(std::fs::read_to_string(api.paths.delivery()).unwrap(), "silent\n");
+    assert_eq!(api.get("/health").await.2["delivery"], "silent");
 }

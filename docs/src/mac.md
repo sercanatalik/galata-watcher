@@ -76,6 +76,29 @@ report a `last_ok_ms`. If the digest time has already passed that day, the
 day's digest arrives on Telegram within five minutes: the first sign that
 delivery works.
 
+**Silent.** A Mac that should watch but send nothing, such as a
+development Mac beside the production one, or a new one being rehearsed,
+runs its lane silent. Write `silent` in `var/lane-delivery` and restart the
+lane:
+
+```sh
+echo silent > var/lane-delivery
+launchctl kickstart -k gui/$(id -u)/com.galata.watcher.lane
+```
+
+A silent lane composes every message as it would, routed to its topic, and
+asks nothing of Telegram: no post, no edit, no retry. Each one is recorded as
+held, so the API's `/alerts` lists it with `"held": true` and the desk sees
+what would have gone out. `/health` reports `"delivery": "silent"`. It starts
+without `var/secrets/lane/telegram_token`. The configuration still names a
+chat, which a silent lane never uses.
+
+The mode is this Mac's, not the configuration's: only the file and a restart
+change it, and no save through the API or the desk can. To send again, write
+`send` (or remove the file) and restart the lane, with the bot token in
+place. `scripts/run-container.sh --check lane` says which mode the lane
+would start in.
+
 **Updating.** Run `git pull && launchd/install.sh`. The image is rebuilt and
 the agents restart on it. `var/` is kept.
 

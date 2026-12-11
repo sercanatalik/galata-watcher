@@ -451,3 +451,95 @@ fn a_message_without_a_standing_key_writes_no_standing_memory() {
     assert_eq!(paths(&seen), ["sendMessage", "sendMessage"]);
     assert!(!data.dir.path().join("notify/standing.json").exists());
 }
+
+// Silent delivery: the launcher writes
+// notify/delivery; silent asks nothing of Telegram and records the message
+// as held.
+
+impl Data {
+    fn delivery(&self, mode: &str) {
+        std::fs::create_dir_all(self.dir.path().join("notify")).unwrap();
+        std::fs::write(self.dir.path().join("notify/delivery"), format!("{mode}\n")).unwrap();
+    }
+}
+
+#[test]
+fn a_silent_alert_makes_no_request_and_is_recorded_held() {
+    let data = Data::with_topics(json!({"risk": 42}));
+    data.delivery("silent");
+    let (base, count, _) = telegram(|_| true);
+    let (code, _) = data.notify(&base, &["--alert-id", "sl-9", "--html", "--topic", "risk"], "🔴 <b>BTC stop-loss filled</b>\n");
+    assert_eq!(code, 0);
+    assert_eq!(count.load(Ordering::SeqCst), 0, "no request to Telegram");
+    let d = data.deliveries();
+    assert_eq!(d.len(), 1);
+    assert_eq!(d[0]["alert_id"], "sl-9");
+    assert_eq!(d[0]["held"], true);
+    assert_eq!(d[0]["delivered"], false);
+    assert_eq!(d[0]["topic"], "risk");
+    assert_eq!(d[0]["thread"], 42, "routed as it would be");
+    assert!(d[0].get("error").is_none(), "held is not a failure");
+}
+
+#[test]
+fn a_silent_standing_message_edits_nothing_and_keeps_the_memory() {
+    let data = Data::with_topics(json!({"algos": 77}));
+    let (base, count, _) = telegram(|_| true);
+    let standing = ["--alert-id", "a1-1", "--topic", "algos", "--standing", "algo/a1", "--standing-seq", "1"];
+    assert_eq!(data.notify(&base, &standing, "first").0, 0);
+    let memory = std::fs::read_to_string(data.dir.path().join("notify/standing.json")).unwrap();
+    assert_eq!(count.load(Ordering::SeqCst), 1);
+
+    data.delivery("silent");
+    let second = ["--alert-id", "a1-2", "--topic", "algos", "--standing", "algo/a1", "--standing-seq", "2"];
+    assert_eq!(data.notify(&base, &second, "second").0, 0);
+    assert_eq!(count.load(Ordering::SeqCst), 1, "no edit requested");
+    assert_eq!(std::fs::read_to_string(data.dir.path().join("notify/standing.json")).unwrap(), memory, "memory unchanged");
+    assert_eq!(data.deliveries().last().unwrap()["held"], true);
+}
+
+#[test]
+fn a_silent_lane_needs_no_token_file() {
+    let data = Data::new();
+    data.delivery("silent");
+    std::fs::remove_file(data.dir.path().join("token")).unwrap();
+    let (base, count, _) = telegram(|_| true);
+    let (code, stderr) = data.notify(&base, &["--alert-id", "a"], "x");
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn silent_liveness_follows_the_flag_without_sending() {
+    let data = Data::new();
+    data.delivery("silent");
+    let (base, count, _) = telegram(|_| true);
+    assert_eq!(data.notify(&base, &["--liveness", "broken"], "").0, 0);
+    assert!(data.broken());
+    assert_eq!(data.notify(&base, &["--liveness", "ok"], "").0, 0);
+    assert!(!data.broken());
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+    assert_eq!(data.deliveries().iter().filter(|d| d["held"] == true).count(), 2);
+}
+
+#[test]
+fn send_or_no_delivery_file_sends_as_before() {
+    let (base, count, _) = telegram(|_| true);
+    let data = Data::new();
+    assert_eq!(data.notify(&base, &["--alert-id", "a"], "x").0, 0);
+    data.delivery("send");
+    assert_eq!(data.notify(&base, &["--alert-id", "b"], "y").0, 0);
+    assert_eq!(count.load(Ordering::SeqCst), 2);
+    assert!(data.deliveries().iter().all(|d| d.get("held").is_none() && d["delivered"] == true));
+}
+
+#[test]
+fn an_unknown_delivery_mode_exits_2_and_sends_nothing() {
+    let data = Data::new();
+    data.delivery("loud");
+    let (base, count, _) = telegram(|_| true);
+    let (code, stderr) = data.notify(&base, &["--alert-id", "a"], "x");
+    assert_eq!(code, 2);
+    assert!(stderr.contains("notify/delivery"));
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+}
