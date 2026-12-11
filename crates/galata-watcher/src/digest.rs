@@ -46,6 +46,10 @@ pub struct Delivery {
     pub at_ms: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Composed while the lane was silent: neither delivered nor not
+    /// delivered.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub held: bool,
 }
 
 #[derive(Debug)]
@@ -225,12 +229,12 @@ pub fn text(
 }
 
 /// Alerts detected after `since_ms` (digests and PnL summaries excluded), and how many of
-/// those have no successful delivery.
+/// those have no successful delivery. One held by a silent lane is not counted as undelivered.
 pub fn counts(paths: &Paths, since_ms: u64) -> io::Result<(usize, usize)> {
     let alerts: Vec<Alert> = files::read_lines(&paths.alerts())?;
     let delivered: BTreeSet<String> = files::read_lines::<Delivery>(&paths.deliveries())?
         .into_iter()
-        .filter(|d| d.delivered)
+        .filter(|d| d.delivered || d.held)
         .map(|d| d.alert_id)
         .collect();
     let recent: Vec<&Alert> = alerts
@@ -488,8 +492,32 @@ mod tests {
         for a in [mk("old", Kind::StopLoss, 5), mk("a", Kind::StopLoss, 20), mk("b", Kind::Level, 30), mk("digest-x", Kind::Digest, 40), mk("pnl-x", Kind::PnlSummary, 50), mk("options-x", Kind::OptionsDigest, 60)] {
             files::append_line(&paths.alerts(), &a).unwrap();
         }
-        files::append_line(&paths.deliveries(), &Delivery { alert_id: "a".into(), delivered: true, at_ms: 21, error: None }).unwrap();
-        files::append_line(&paths.deliveries(), &Delivery { alert_id: "b".into(), delivered: false, at_ms: 31, error: Some("x".into()) }).unwrap();
+        files::append_line(&paths.deliveries(), &Delivery { alert_id: "a".into(), delivered: true, at_ms: 21, error: None, held: false }).unwrap();
+        files::append_line(&paths.deliveries(), &Delivery { alert_id: "b".into(), delivered: false, at_ms: 31, error: Some("x".into()), held: false }).unwrap();
         assert_eq!(counts(&paths, 10).unwrap(), (2, 1));
+    }
+
+    #[test]
+    fn a_held_alert_is_not_counted_undelivered() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path());
+        let alert = Alert {
+            id: "h".into(),
+            kind: Kind::StopLoss,
+            market: "BTC".into(),
+            side: None,
+            size: None,
+            price: None,
+            event_ms: 20,
+            detected_ms: 20,
+            late: false,
+            text: String::new(),
+            html: None,
+            account: None,
+            standing: None,
+        };
+        files::append_line(&paths.alerts(), &alert).unwrap();
+        files::append_line(&paths.deliveries(), &Delivery { alert_id: "h".into(), delivered: false, at_ms: 21, error: None, held: true }).unwrap();
+        assert_eq!(counts(&paths, 10).unwrap(), (1, 0));
     }
 }

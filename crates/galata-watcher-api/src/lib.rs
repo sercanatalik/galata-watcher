@@ -7,8 +7,8 @@
 //! | `GET /config` | the configuration, each level with its state, and an `ETag` of its version |
 //! | `PUT /config` | replace it whole; `If-Match` must name the current version; named accounts must be ones galata-markets serves |
 //! | `GET /accounts` | the accounts galata-markets serves the watcher, by venue and alias, each with whether it is watched |
-//! | `GET /alerts?since=<ms>` | alerts detected since then, newest first, with delivery state |
-//! | `GET /health` | the last successful check, the last error, the version in use |
+//! | `GET /alerts?since=<ms>` | alerts detected since then, newest first, with delivery state; `held` for one a silent lane kept |
+//! | `GET /health` | the last successful check, the last error, the version in use, and `delivery`: `send` or `silent` |
 //!
 //! Nothing here talks to a venue. The only other service it asks is
 //! galata-markets, at the configuration's `markets_url` with the API's own
@@ -269,6 +269,7 @@ async fn get_alerts(Extract(app): Extract<App>, Query(q): Query<Since>) -> Respo
         Err(e) => return internal(e),
     };
     let delivered: BTreeSet<&str> = deliveries.iter().filter(|d| d.delivered).map(|d| d.alert_id.as_str()).collect();
+    let held: BTreeSet<&str> = deliveries.iter().filter(|d| d.held).map(|d| d.alert_id.as_str()).collect();
     let since = q.since.unwrap_or(0);
     let mut seen = BTreeSet::new();
     let mut rows: Vec<Value> = Vec::new();
@@ -279,16 +280,26 @@ async fn get_alerts(Extract(app): Extract<App>, Query(q): Query<Since>) -> Respo
         }
         let mut row = serde_json::to_value(a).expect("an alert serialises");
         row["delivered"] = json!(delivered.contains(a.id.as_str()));
+        if held.contains(a.id.as_str()) && !delivered.contains(a.id.as_str()) {
+            row["held"] = json!(true);
+        }
         rows.push(row);
     }
     axum::Json(json!({ "alerts": rows })).into_response()
 }
 
 async fn get_health(Extract(app): Extract<App>) -> Response {
-    match files::read_json::<Health>(&app.paths.health()) {
-        Ok(h) => axum::Json(h.unwrap_or_default()).into_response(),
-        Err(e) => internal(e),
-    }
+    let health = match files::read_json::<Health>(&app.paths.health()) {
+        Ok(h) => h.unwrap_or_default(),
+        Err(e) => return internal(e),
+    };
+    let delivering = match files::delivering(&app.paths) {
+        Ok(d) => d,
+        Err(e) => return internal(e),
+    };
+    let mut body = serde_json::to_value(health).expect("health serialises");
+    body["delivery"] = json!(delivering.as_str());
+    axum::Json(body).into_response()
 }
 
 fn error(status: StatusCode, message: impl Into<String>) -> Response {

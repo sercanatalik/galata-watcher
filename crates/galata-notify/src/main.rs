@@ -40,7 +40,17 @@
 //! from reading the memory to writing it, so two messages under one key
 //! never both post.
 //!
-//! Exit codes: 0 sent, or nothing to send; 1 not delivered after retries;
+//! **Silent delivery**: when
+//! `notify/delivery` in the data folder reads `silent`, the message is
+//! composed and routed as always but nothing is asked of Telegram: no post,
+//! no edit, no retry, and the token file is not read. It is recorded in
+//! `notify/deliveries.jsonl` as held (`held: true`, `delivered: false`), and
+//! the standing memory is left as it was. The file is written by the lane's
+//! launcher at every start (`scripts/run-container.sh`), never by the API;
+//! absent, or `send`, the message is sent as before. Anything else is a bad
+//! configuration (exit 2).
+//!
+//! Exit codes: 0 sent, held, or nothing to send; 1 not delivered after retries;
 //! 2 bad argument, configuration or token file.
 //!
 //! This binary depends on no venue client, so other Galata lanes can use
@@ -166,6 +176,29 @@ struct Delivery<'a> {
     /// a send: `older`, a later standing message already stands.
     #[serde(skip_serializing_if = "Option::is_none")]
     skipped: Option<&'a str>,
+    /// Composed while the lane is silent: nothing was sent, and the message
+    /// counts neither as delivered nor as not delivered.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    held: bool,
+}
+
+/// How the lane delivers, as its launcher wrote it in `notify/delivery`.
+#[derive(Debug, PartialEq)]
+enum Delivering {
+    Send,
+    Silent,
+}
+
+fn delivering(data: &Path) -> Result<Delivering, String> {
+    match fs::read_to_string(data.join("notify").join("delivery")) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Delivering::Send),
+        Err(e) => Err(format!("notify/delivery: {e}")),
+        Ok(s) => match s.trim() {
+            "send" => Ok(Delivering::Send),
+            "silent" => Ok(Delivering::Silent),
+            other => Err(format!("notify/delivery reads `{other}`; it must be `send` or `silent`")),
+        },
+    }
 }
 
 /// The message last delivered under one standing key.
@@ -493,11 +526,15 @@ async fn send_standing(
 }
 
 fn record(data: &Path, alert_id: &str, topic: Option<&str>, route: &Route, outcome: &Result<(), String>) -> std::io::Result<()> {
+    record_line(data, alert_id, topic, route, outcome, false)
+}
+
+fn record_line(data: &Path, alert_id: &str, topic: Option<&str>, route: &Route, outcome: &Result<(), String>, held: bool) -> std::io::Result<()> {
     let dir = data.join("notify");
     fs::create_dir_all(&dir)?;
     let line = serde_json::to_string(&Delivery {
         alert_id,
-        delivered: outcome.is_ok(),
+        delivered: outcome.is_ok() && !held,
         at_ms: now_ms(),
         error: outcome.as_ref().err().cloned(),
         topic,
@@ -505,6 +542,7 @@ fn record(data: &Path, alert_id: &str, topic: Option<&str>, route: &Route, outco
         fell_back: route.fell_back,
         edited: route.edited,
         skipped: route.skipped,
+        held,
     })?;
     let mut f = fs::OpenOptions::new().create(true).append(true).open(dir.join("deliveries.jsonl"))?;
     f.write_all(line.as_bytes())?;
@@ -539,6 +577,24 @@ async fn run(args: Args) -> ExitCode {
         }
     };
 
+    let silent = match delivering(&args.data) {
+        Ok(d) => d == Delivering::Silent,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::from(2);
+        }
+    };
+    if silent {
+        // Routed as it would be; with no chat configured the thread is
+        // General's, as a send would find it.
+        let thread = destination(&args.data, args.topic.as_deref()).map(|d| d.1).unwrap_or(None);
+        let route = Route { thread, fell_back: false, edited: false, skipped: None, message_id: None };
+        if let Err(e) = record_line(&args.data, &alert_id, args.topic.as_deref(), &route, &Ok(()), true) {
+            eprintln!("deliveries.jsonl: {e}");
+        }
+        return settle_flag(&args.mode, &flag);
+    }
+
     let ((chat, thread), token) = match (destination(&args.data, args.topic.as_deref()), token(&args.token_file)) {
         (Ok(c), Ok(t)) => (c, t),
         (Err(e), _) | (_, Err(e)) => {
@@ -555,22 +611,26 @@ async fn run(args: Args) -> ExitCode {
         eprintln!("deliveries.jsonl: {e}");
     }
     match outcome {
-        Ok(()) => {
-            let flag_result = match args.mode {
-                Mode::Broken => fs::write(&flag, now_ms().to_string()),
-                Mode::Ok => fs::remove_file(&flag),
-                Mode::Alert(_) => Ok(()),
-            };
-            if let Err(e) = flag_result {
-                eprintln!("notify/broken: {e}");
-            }
-            ExitCode::SUCCESS
-        }
+        Ok(()) => settle_flag(&args.mode, &flag),
         Err(e) => {
             eprintln!("not delivered: {e}");
             ExitCode::from(1)
         }
     }
+}
+
+/// After a message is delivered or held: a "broken" sets the flag and a
+/// "recovered" clears it, so a silent lane follows the same states.
+fn settle_flag(mode: &Mode, flag: &Path) -> ExitCode {
+    let flag_result = match mode {
+        Mode::Broken => fs::create_dir_all(flag.parent().expect("notify/")).and_then(|()| fs::write(flag, now_ms().to_string())),
+        Mode::Ok => fs::remove_file(flag),
+        Mode::Alert(_) => Ok(()),
+    };
+    if let Err(e) = flag_result {
+        eprintln!("notify/broken: {e}");
+    }
+    ExitCode::SUCCESS
 }
 
 #[tokio::main(flavor = "current_thread")]

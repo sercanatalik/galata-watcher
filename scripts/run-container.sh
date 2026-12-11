@@ -26,6 +26,14 @@
 #                                lane's token for it (voice_token), which the
 #                                lane starts without
 #
+# **Sending or silent.** The lane sends to
+# Telegram unless this machine's var/lane-delivery reads `silent`. That file
+# is the deployment's, untracked, and nothing else writes it: not the API,
+# not a configuration save. At every lane start it is copied to
+# var/data/notify/delivery, which galata-notify and the API read; absent, the
+# lane sends, and `send` is written. A silent lane holds every message (no
+# request to Telegram) and starts without telegram_token.
+#
 # **`exec`, so a stop reaches the service.** launchd stops a job with
 # SIGTERM. `container run` in the foreground passes it to the container's
 # process, and --rm removes the container once that exits.
@@ -48,10 +56,23 @@ CHECK=0
 if [[ "${1:-}" == --check ]]; then CHECK=1; shift; fi
 SERVICE="${1:-}"
 
+DELIVERY_FILE="$ROOT/var/lane-delivery"
+DELIVERY=send
+if [[ "$SERVICE" == lane && -e "$DELIVERY_FILE" ]]; then
+    DELIVERY="$(tr -d '[:space:]' < "$DELIVERY_FILE")"
+    [[ "$DELIVERY" == send || "$DELIVERY" == silent ]] \
+        || refuse "$DELIVERY_FILE reads \`$DELIVERY\`; it must be \`send\` or \`silent\`"
+fi
+
 case "$SERVICE" in
     lane)
-        SECRETS_NEEDED=(telegram_token markets_token)
-        SECRETS_ALLOWED=(voice_token)
+        if [[ "$DELIVERY" == silent ]]; then
+            SECRETS_NEEDED=(markets_token)
+            SECRETS_ALLOWED=(telegram_token voice_token)
+        else
+            SECRETS_NEEDED=(telegram_token markets_token)
+            SECRETS_ALLOWED=(voice_token)
+        fi
         # The image's own command: cereyan serves the lane on the
         # container's loopback only.
         ARGS=()
@@ -107,8 +128,20 @@ extra="$(find "$SECRETS" -mindepth 1 "${names[@]}" | head -1)"
 [[ -z "$extra" ]] || refuse "$SECRETS holds more than ${SECRETS_NEEDED[*]} ${SECRETS_ALLOWED[*]-} ($extra); only those files are mounted"
 
 if (( CHECK )); then
-    echo "ready: $NAME from $IMAGE, data $DATA, secrets ${SECRETS_NEEDED[*]} in $SECRETS"
+    if [[ "$SERVICE" == lane ]]; then
+        echo "ready: $NAME from $IMAGE, data $DATA, secrets ${SECRETS_NEEDED[*]} in $SECRETS, delivery $DELIVERY"
+    else
+        echo "ready: $NAME from $IMAGE, data $DATA, secrets ${SECRETS_NEEDED[*]} in $SECRETS"
+    fi
     exit 0
+fi
+
+# The lane's delivery, where galata-notify and the API read it: written whole
+# and renamed into place at every start, so a restart is what changes it.
+if [[ "$SERVICE" == lane ]]; then
+    mkdir -p "$DATA/notify"
+    printf '%s\n' "$DELIVERY" > "$DATA/notify/.delivery.tmp"
+    mv -f "$DATA/notify/.delivery.tmp" "$DATA/notify/delivery"
 fi
 
 # A container left over from a crash or a lost client still holds the name.
