@@ -235,13 +235,13 @@ pub fn plan(text: &str, words: &Words, rng: &mut Rng) -> Result<Plan, Unrecognis
     }
 
     let mut after = Vec::new();
-    if let Some((algo, market, written, size)) = &book.trade {
-        if let Some((n, unit)) = age(written) {
-            let side = say_key(if size.is_some_and(|v| v < 0.0) { "algos.sold" } else { "algos.bought" }, &[], rng)?;
-            let slots = [("algo", spoken(algo)), ("side", side.clone()), ("market", words.names.market(market)), ("age", format!("{} {unit}", say::count(n)))];
-            after.push(say_key("algos.trade", &slots, rng)?);
-            said.push(format!("trade {algo} {side} {market}"));
-        }
+    if let Some((algo, market, written, size)) = &book.trade
+        && let Some((n, unit)) = age(written)
+    {
+        let side = say_key(if size.is_some_and(|v| v < 0.0) { "algos.sold" } else { "algos.bought" }, &[], rng)?;
+        let slots = [("algo", spoken(algo)), ("side", side.clone()), ("market", words.names.market(market)), ("age", format!("{} {unit}", say::count(n)))];
+        after.push(say_key("algos.trade", &slots, rng)?);
+        said.push(format!("trade {algo} {side} {market}"));
     }
     for account in &book.unread {
         after.push(say_key("algos.unread", &[("account", account.clone())], rng)?);
