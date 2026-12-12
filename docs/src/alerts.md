@@ -10,7 +10,7 @@ next wallet snapshot. Configuration, history and the API keep the alias.
 Every message goes to the Telegram chat in the
 [configuration](configuration.md), into its topic's thread when the chat is
 a group with [topics](configuration.md#topics-a-quiet-phone): fills,
-liquidations, near liquidation and call levels to `risk`, the market update
+liquidations, near liquidation, call levels and the book's risk limits to `risk`, the market update
 and move alerts to `markets`, the PnL summary and the digest to `book`, and
 health, the deployment's and the host's, to `ops`, and each algo's trades,
 switches and resyncs to `algos`. Fills, liquidations and a Derive subaccount's
@@ -443,6 +443,41 @@ If galata-markets does not answer three times in a row, the watcher sends
 **the deployment's health cannot be read**, once, with the last error, and
 **can be read again** when it answers. That is not **watcher broken**, below:
 the watcher is well, and galata-markets is not.
+
+## The book's risk limits
+
+Every quarter hour, day and night, the watcher asks galata-markets'
+`/v1/risk` for the state of each risk limit galata-risk evaluates: VaR,
+gross and concentration (`[risk]` in galata-datawatch's overlay). It is not
+part of the PnL summary, so a breach at night is not held until morning.
+- **A set limit becomes breached:** one message in `risk`, with the figure
+  against the limit and the factor with the largest share of VaR.
+- **It can no longer be judged** because the book is not measured: one
+  message naming the first reason.
+- **It is within again:** one message. galata-risk puts a limit back within
+  only at 95% of it, so a figure hovering at the line does not alert again
+  and again.
+- **A limit that is not set** is never alerted, and removing one says
+  nothing.
+- **The first check, or after `limits.json` is lost,** keeps each state
+  without a message, except a limit already breached, which is sent once.
+- **No answer from `/v1/risk`** says nothing and keeps the states. galata-
+  markets or galata-risk being down is the deployment's health, below.
+- **An answer more than 15 minutes old** is still judged, and the message
+  says how old it is.
+
+| When | Message |
+|---|---|
+| breached | `VaR limit breached` / `$1,200 of $1,000 (120%)` / `largest: AAA 62%` |
+| within again | `VaR limit within again` / `$900 of $1,000` |
+| unmeasured | `VaR limit unmeasured` / `XYZ: no daily history` |
+
+Gross reads `Gross limit`, and the concentration limit `Concentration
+limit`, in percent: `62% of 50% (123%)`. The figures above are examples.
+
+```sh
+galata-watcher-poll --data var/data --limits   # exit 3: no limit changed state
+```
 
 ## The host
 

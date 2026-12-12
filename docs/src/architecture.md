@@ -18,6 +18,7 @@
   cron every 10m --> flow send-the-market-update --> galata-watcher-poll --markets --> galata-notify
   cron every 5m  --> flow send-move-alerts --> galata-watcher-poll --moves --> galata-notify
   cron 1m  --> flow watch-the-services --> galata-watcher-poll --services --> galata-notify
+  cron every 15m --> flow watch-the-risk-limits --> galata-watcher-poll --limits --> galata-notify
   cron every 5m  --> flow watch-the-host --> galata-watcher-poll --host --> galata-notify
     (reads var/data/host-snapshot.json, written natively by launchd every 5m:
      scripts/host-snapshot.sh, since the lane's container sees only its VM)
@@ -128,6 +129,20 @@ moves, so the stream cannot judge it. A position whose mark is within
 position (`state.json`'s `near_positions`). A mark more than five minutes old
 is not used, and a position without a liquidation price is not judged. The
 same marks value Hyperliquid positions in the PnL summary and the digest.
+
+**The book's risk limits** are read every quarter hour, day and night, from
+galata-markets' `/v1/risk`, with the watcher's galata-markets token, in a
+flow of their own (`watch-the-risk-limits`), not the PnL summary's, which is
+quiet overnight.
+- **A set limit changing state is said once:** breached, unmeasured, or
+  within again. galata-risk owns the recovery band; the watcher adds none.
+  A limit not set is never said.
+- **Each limit's state last seen is kept in `limits.json`,** written after
+  the alerts are recorded in `alerts.jsonl`, so a crash between the two says
+  one again rather than losing it. An alert's id names the limit, the state
+  and the measurement's time, so the repeat is deduplicated.
+- **No usable answer judges nothing** and keeps `limits.json`: galata-markets
+  or galata-risk being down is the health check's to say.
 
 **The deployment's health** is read every minute from galata-markets'
 `/v1/health` (galata-datawatch), at the configuration's `markets_url`. It

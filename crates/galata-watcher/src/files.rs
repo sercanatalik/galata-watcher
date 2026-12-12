@@ -74,6 +74,11 @@ impl Paths {
     pub fn options(&self) -> PathBuf {
         self.root.join("options.json")
     }
+    /// Written by the poll's limits mode only: each risk limit's state last
+    /// seen, and the measurement that set it (`alert-risk-limit-changes`).
+    pub fn limits(&self) -> PathBuf {
+        self.root.join("limits.json")
+    }
     /// Written by galata-watcher-stream only: the last account event
     /// handled, and what it holds and remembers (`stream::StreamState`).
     pub fn stream(&self) -> PathBuf {

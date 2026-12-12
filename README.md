@@ -118,6 +118,7 @@ start within a minute.
   cron every 10m --> flow send-the-market-update --> galata-watcher-poll --markets --> galata-notify
   cron every 5m  --> flow send-move-alerts --> galata-watcher-poll --moves --> galata-notify
   cron 1m  --> flow watch-the-services --> galata-watcher-poll --services --> galata-notify
+  cron every 15m --> flow watch-the-risk-limits --> galata-watcher-poll --limits --> galata-notify
   cron every 5m  --> flow watch-the-host --> galata-watcher-poll --host --> galata-notify
     (reads var/data/host-snapshot.json, written natively by launchd every 5m:
      scripts/host-snapshot.sh, since the lane's container sees only its VM)
