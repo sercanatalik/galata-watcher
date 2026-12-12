@@ -18,6 +18,7 @@ pub mod options;
 pub mod pnl;
 pub mod risk;
 pub mod levels;
+pub mod limits;
 pub mod markets;
 pub mod moves;
 pub mod names;

@@ -63,6 +63,13 @@ pub enum Kind {
     /// An algo's position in an instrument only it trades was set to the
     /// venue's, after a hand trade there (`alert-on-algo-resync`).
     AlgoResync,
+    /// A set risk limit of the book became breached
+    /// (`alert-risk-limit-changes`).
+    RiskLimitBreached,
+    /// A set risk limit can no longer be judged: the book is not measured.
+    RiskLimitUnmeasured,
+    /// A set risk limit is within again.
+    RiskLimitRecovered,
 }
 
 impl Kind {
@@ -83,7 +90,10 @@ impl Kind {
             | Kind::FillUnclassified
             | Kind::Liquidation
             | Kind::NearLiquidation
-            | Kind::Level => Topic::Risk,
+            | Kind::Level
+            | Kind::RiskLimitBreached
+            | Kind::RiskLimitUnmeasured
+            | Kind::RiskLimitRecovered => Topic::Risk,
             Kind::MarketUpdate | Kind::PriceMove => Topic::Markets,
             Kind::Digest | Kind::PnlSummary | Kind::OptionsDigest => Topic::Book,
             Kind::HealthFinding | Kind::HealthRecovered | Kind::HealthUnreadable | Kind::HealthReadable => Topic::Ops,
@@ -685,6 +695,9 @@ mod tests {
             ("algo_trade", "algos"),
             ("algo_switch", "algos"),
             ("algo_book", "algos"),
+            ("risk_limit_breached", "risk"),
+            ("risk_limit_unmeasured", "risk"),
+            ("risk_limit_recovered", "risk"),
         ];
         for (kind, topic) in cases {
             let k: Kind = serde_json::from_value(serde_json::json!(kind)).unwrap();
@@ -776,5 +789,8 @@ mod tests {
         assert_eq!(Kind::AlgoSwitch.event_name(), "account.algo_switch");
         assert_eq!(Kind::AlgoBook.event_name(), "account.algo_book");
         assert_eq!(Kind::AlgoResync.event_name(), "account.algo_resync");
+        assert_eq!(Kind::RiskLimitBreached.event_name(), "account.risk_limit_breached");
+        assert_eq!(Kind::RiskLimitUnmeasured.event_name(), "account.risk_limit_unmeasured");
+        assert_eq!(Kind::RiskLimitRecovered.event_name(), "account.risk_limit_recovered");
     }
 }

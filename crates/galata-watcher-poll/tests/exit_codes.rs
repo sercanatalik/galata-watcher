@@ -162,7 +162,7 @@ async fn a_due_summary_prints_one_alert_and_exits_0_then_3() {
 
 #[test]
 fn two_modes_together_exit_2() {
-    for modes in [["--digest", "--pnl"], ["--pnl", "--markets"], ["--digest", "--markets"], ["--markets", "--moves"], ["--moves", "--services"], ["--services", "--host"], ["--pnl", "--options"], ["--options", "--host"], ["--pnl", "--algos"], ["--algos", "--host"]] {
+    for modes in [["--digest", "--pnl"], ["--pnl", "--markets"], ["--digest", "--markets"], ["--markets", "--moves"], ["--moves", "--services"], ["--services", "--host"], ["--pnl", "--options"], ["--options", "--host"], ["--pnl", "--algos"], ["--algos", "--host"], ["--host", "--limits"], ["--pnl", "--limits"]] {
         let out = Command::new(env!("CARGO_BIN_EXE_galata-watcher-poll"))
             .args(["--data", "/nonexistent"])
             .args(modes)
@@ -423,4 +423,53 @@ fn a_full_disk_prints_one_ops_alert_and_exits_0_then_3() {
     let kept: Value = serde_json::from_slice(&std::fs::read(dir.path().join("host.json")).unwrap()).unwrap();
     assert_eq!(kept["seen"], true);
     assert!(kept["alerted"]["disk_high"].is_object(), "{kept}");
+}
+
+/// `/v1/risk`'s answer stating the VaR limit `state`, at placeholder
+/// figures: never the real limit or book.
+fn limits_answer(state: &str) -> Value {
+    json!({"measurement": {
+        "measured_at": (now_ms() as i64 - 60_000) * 1000,
+        "var_99_usd": 1.0,
+        "factors": [{"factor": "AAA", "share_pct": 40.0}],
+        "limits": {
+            "var_99": {"state": state, "figure": 1200.0, "limit": 1000.0},
+            "gross": {"state": "not_set"},
+            "factor_share": {"state": "not_set"}
+        }
+    }})
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_limit_breach_prints_one_risk_alert_and_exits_0_then_3() {
+    let (held, url) = markets().await;
+    held.lock().unwrap().risk = Some(limits_answer("breached"));
+    let dir = data(&url, json!({}));
+    let (code, out) = poll(&dir, &["--limits"]);
+    assert_eq!(code, 0);
+    let lines: Vec<Value> = out.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(lines.len(), 1, "{out}");
+    assert_eq!((&lines[0]["kind"], &lines[0]["topic"]), (&json!("risk_limit_breached"), &json!("risk")));
+    assert_eq!(poll(&dir, &["--limits"]), (3, String::new()), "said once");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn limits_with_no_risk_answer_exit_3_and_keep_the_saved_states() {
+    let (held, url) = markets().await;
+    held.lock().unwrap().risk = Some(limits_answer("within"));
+    let dir = data(&url, json!({}));
+    assert_eq!(poll(&dir, &["--limits"]), (3, String::new()), "the first run keeps a state within, silently");
+    let kept = std::fs::read(dir.path().join("limits.json")).unwrap();
+    held.lock().unwrap().risk = None;
+    assert_eq!(poll(&dir, &["--limits"]).0, 3);
+    held.lock().unwrap().down = true;
+    assert_eq!(poll(&dir, &["--limits"]).0, 3);
+    assert_eq!(std::fs::read(dir.path().join("limits.json")).unwrap(), kept);
+}
+
+#[test]
+fn limits_is_named_in_the_usage() {
+    let out = Command::new(env!("CARGO_BIN_EXE_galata-watcher-poll")).args(["--limits", "--help"]).output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    assert!(String::from_utf8(out.stderr).unwrap().contains("--limits"));
 }

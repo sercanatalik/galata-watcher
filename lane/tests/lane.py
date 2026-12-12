@@ -8,6 +8,7 @@ from flows import _runner
 from flows.algos import send_the_algo_book_update
 from flows.digest import send_the_digest
 from flows.host import watch_the_host
+from flows.limits import watch_the_risk_limits
 from flows.markets import send_the_market_update
 from flows.moves import send_move_alerts
 from flows.options import send_the_options_digest
@@ -368,3 +369,29 @@ def the_stream_holds_no_processor_while_it_waits():
     from flows.stream import watch_the_stream
 
     assert getattr(watch_the_stream, "holds_processor", None) is False
+
+
+def a_risk_limit_breach_is_sent_through_the_alert_rule(tools):
+    tools.acts("galata-watcher-poll", (0, alert_line("risk-limit-var_99-breached-1797000000000000", "risk_limit_breached", "VaR limit breached")))
+    assert watch_the_risk_limits() == "sent"
+    [call] = tools.calls("galata-watcher-poll")
+    assert call["argv"] == ["--data", str(_runner.DATA), "--limits"]
+    sent = [c for c in tools.calls("galata-notify") if "--alert-id" in c["argv"]]
+    assert [c["argv"][c["argv"].index("--alert-id") + 1] for c in sent] == ["risk-limit-var_99-breached-1797000000000000"]
+
+
+def a_quiet_quarter_of_risk_limits_sends_nothing(tools):
+    tools.acts("galata-watcher-poll", (3, ""))
+    assert watch_the_risk_limits() == "nothing to say"
+    assert tools.calls("galata-notify") == []
+
+
+def the_risk_limits_are_asked_every_quarter_hour_day_and_night_and_not_by_the_watchers_own_rule():
+    from cereyan import Cron
+    from cereyan.rules import all_rules
+    from flows.limits import SCHEDULE
+
+    assert SCHEDULE == Cron("*/15 * * * *", timezone="UTC")
+    specs = {r.name: r.spec() for r in all_rules() if r.module.startswith("flows")}
+    assert specs["watcher_broken"]["when"]["flows"] == ["watch-the-account"]
+

@@ -2,7 +2,7 @@
 //! what is new.
 //!
 //! ```text
-//! galata-watcher-poll --data /data [--digest | --pnl | --algos | --options | --markets | --moves | --services | --host] [--markets-token-file /run/secrets/markets_token]
+//! galata-watcher-poll --data /data [--digest | --pnl | --algos | --options | --markets | --moves | --services | --host | --limits] [--markets-token-file /run/secrets/markets_token]
 //! ```
 //!
 //! Without a mode it judges the call levels. Take-profits, stop-losses and
@@ -16,7 +16,7 @@
 //! | code | meaning |
 //! |---|---|
 //! | 0 | alerts printed |
-//! | 3 | nothing new (for `--digest`: no digest due; for `--pnl` and `--markets`: no slot due; for `--algos`: no hour due, the update switched off, no algos topic configured, or nothing to state; for `--moves`: no market moved; for `--services`: nothing new or recovered, health unanswered short of three asks, or no `markets_url`; for `--host`: nothing new or recovered and no status slot due, or the host never measured; for `--options`: no slot due, the digest switched off, or no measurement yet) |
+//! | 3 | nothing new (for `--digest`: no digest due; for `--pnl` and `--markets`: no slot due; for `--algos`: no hour due, the update switched off, no algos topic configured, or nothing to state; for `--moves`: no market moved; for `--services`: nothing new or recovered, health unanswered short of three asks, or no `markets_url`; for `--host`: nothing new or recovered and no status slot due, or the host never measured; for `--options`: no slot due, the digest switched off, or no measurement yet; for `--limits`: no limit changed state, or `/v1/risk` gave no answer stating limits) |
 //! | 1 | broken: galata-markets or the data volume failed; nothing saved but health |
 //! | 2 | bad argument, invalid configuration, or no `markets_url` or token when one is needed |
 
@@ -29,6 +29,7 @@ use galata_watcher::algoupdate;
 use galata_watcher::check::{self, CheckError};
 use galata_watcher::digest;
 use galata_watcher::host;
+use galata_watcher::limits;
 use galata_watcher::markets;
 use galata_watcher::moves;
 use galata_watcher::options;
@@ -46,6 +47,7 @@ struct Args {
     moves: bool,
     services: bool,
     host: bool,
+    limits: bool,
     markets_token_file: String,
 }
 
@@ -59,6 +61,7 @@ fn parse_args() -> Result<Args, String> {
     let mut moves = false;
     let mut services = false;
     let mut host = false;
+    let mut limits = false;
     let mut markets_token_file = "/run/secrets/markets_token".to_string();
     let mut it = std::env::args().skip(1);
     while let Some(a) = it.next() {
@@ -72,15 +75,16 @@ fn parse_args() -> Result<Args, String> {
             "--moves" => moves = true,
             "--services" => services = true,
             "--host" => host = true,
+            "--limits" => limits = true,
             "--markets-token-file" => markets_token_file = it.next().ok_or("--markets-token-file needs a path")?,
             "--help" | "-h" => {
-                return Err("usage: galata-watcher-poll --data DIR [--digest | --pnl | --algos | --options | --markets | --moves | --services | --host] [--markets-token-file PATH]".into());
+                return Err("usage: galata-watcher-poll --data DIR [--digest | --pnl | --algos | --options | --markets | --moves | --services | --host | --limits] [--markets-token-file PATH]".into());
             }
             other => return Err(format!("unknown argument `{other}`")),
         }
     }
-    if [digest, pnl, algos, options, markets, moves, services, host].iter().filter(|on| **on).count() > 1 {
-        return Err("--digest, --pnl, --algos, --options, --markets, --moves, --services and --host are separate runs".into());
+    if [digest, pnl, algos, options, markets, moves, services, host, limits].iter().filter(|on| **on).count() > 1 {
+        return Err("--digest, --pnl, --algos, --options, --markets, --moves, --services, --host and --limits are separate runs".into());
     }
     Ok(Args {
         data: data.ok_or("--data is required")?,
@@ -92,6 +96,7 @@ fn parse_args() -> Result<Args, String> {
         moves,
         services,
         host,
+        limits,
         markets_token_file,
     })
 }
@@ -179,6 +184,26 @@ async fn main() -> ExitCode {
                     return ExitCode::from(1);
                 }
                 ExitCode::SUCCESS
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                code(&e)
+            }
+        };
+    }
+
+    // The book's risk limits, every quarter hour, day and night
+    // (`alert-risk-limit-changes`). No answer from `/v1/risk` says nothing
+    // and keeps the saved states.
+    if args.limits {
+        return match limits::run(&galata, &paths, now).await {
+            Ok(None) => ExitCode::from(3),
+            Ok(Some(outcome)) => {
+                if let Err(e) = print(&outcome.alerts).and_then(|_| limits::commit(&paths, &outcome)) {
+                    eprintln!("data: {e}");
+                    return ExitCode::from(1);
+                }
+                if outcome.alerts.is_empty() { ExitCode::from(3) } else { ExitCode::SUCCESS }
             }
             Err(e) => {
                 eprintln!("{e}");
