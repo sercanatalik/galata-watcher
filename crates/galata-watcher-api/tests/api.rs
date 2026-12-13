@@ -382,6 +382,35 @@ async fn health_reports_the_last_success_and_error() {
     assert_eq!(body["config_version"], 1);
 }
 
+#[tokio::test]
+async fn health_says_the_risk_limits_have_not_been_read_before_the_first_read() {
+    let api = Api::with_config(1);
+    let (status, _, body) = api.get("/health").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["limits"]["read"], false);
+    assert_eq!(body["limits"]["last_read_ms"], Value::Null);
+}
+
+#[tokio::test]
+async fn health_states_the_last_limits_read_and_keeps_it_through_a_failing_one() {
+    let api = Api::with_config(1);
+    files::write_json(&api.paths.limits_read(), &json!({"last_read_ms": 900_000})).unwrap();
+    let (_, _, body) = api.get("/health").await;
+    assert_eq!(body["limits"]["read"], true);
+    assert_eq!(body["limits"]["last_read_ms"], 900_000);
+    assert_eq!(body["limits"]["last_error"], Value::Null);
+
+    files::write_json(
+        &api.paths.limits_read(),
+        &json!({"last_read_ms": 900_000, "last_error": "no answer: timed out", "last_error_ms": 1_800_000}),
+    )
+    .unwrap();
+    let (_, _, body) = api.get("/health").await;
+    assert_eq!(body["limits"]["last_read_ms"], 900_000, "the last good read is kept");
+    assert_eq!(body["limits"]["last_error"], "no answer: timed out");
+    assert_eq!(body["limits"]["last_error_ms"], 1_800_000);
+}
+
 // Silent delivery.
 
 #[tokio::test]

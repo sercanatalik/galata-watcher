@@ -8,7 +8,7 @@
 //! | `PUT /config` | replace it whole; `If-Match` must name the current version; named accounts must be ones galata-markets serves |
 //! | `GET /accounts` | the accounts galata-markets serves the watcher, by venue and alias, each with whether it is watched |
 //! | `GET /alerts?since=<ms>` | alerts detected since then, newest first, with delivery state; `held` for one a silent lane kept |
-//! | `GET /health` | the last successful check, the last error, the version in use, and `delivery`: `send` or `silent` |
+//! | `GET /health` | the last successful check, the last error, the version in use, `delivery`: `send` or `silent`, and `limits`: when the risk limits were last read, and the last error of that read |
 //!
 //! Nothing here talks to a venue. The only other service it asks is
 //! galata-markets, at the configuration's `markets_url` with the API's own
@@ -297,8 +297,23 @@ async fn get_health(Extract(app): Extract<App>) -> Response {
         Ok(d) => d,
         Err(e) => return internal(e),
     };
+    let limits = match files::read_json::<galata_watcher::limits::ReadHealth>(&app.paths.limits_read()) {
+        Ok(l) => l,
+        Err(e) => return internal(e),
+    };
     let mut body = serde_json::to_value(health).expect("health serialises");
     body["delivery"] = json!(delivering.as_str());
+    // When the risk limits were last read: before the first read, that they
+    // have not been (`watcher-config-api`).
+    body["limits"] = match limits {
+        None => json!({"read": false, "last_read_ms": null, "last_error": null, "last_error_ms": null}),
+        Some(l) => json!({
+            "read": l.last_read_ms.is_some(),
+            "last_read_ms": l.last_read_ms,
+            "last_error": l.last_error,
+            "last_error_ms": l.last_error_ms,
+        }),
+    };
     axum::Json(body).into_response()
 }
 
