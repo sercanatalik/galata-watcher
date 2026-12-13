@@ -19,6 +19,13 @@
 //! - **A host never measured is silent.** Until a first snapshot is seen,
 //!   nothing is said: a deployment without the collector (the NAS) has no
 //!   host to report.
+//! - **A boot is said once** (`unattended-restart`). galata-datawatch's
+//!   `scripts/boot-report.sh` writes `boot-report.json` once per session,
+//!   after waiting for every kept-alive job: back in so many seconds, or which
+//!   jobs are not and why. It is sent once per boot, the boot named by its
+//!   boot time in `host.json`; a report first seen more than [`BOOT_FRESH_MS`]
+//!   after it was written is kept and not sent, so a new watcher does not
+//!   announce an old boot.
 //!
 //! Only host figures are read and said; nothing about accounts.
 
@@ -42,6 +49,13 @@ pub const SCHEMA: u32 = 1;
 pub const STALE_MS: u64 = 15 * 60 * 1000;
 /// The Data volume's share in use above which it is alerted.
 pub const DISK_PCT_MAX: f64 = 90.0;
+/// The boot report's format this build reads.
+pub const BOOT_SCHEMA: u32 = 1;
+/// A boot report first seen later than this after it was written is kept,
+/// not sent.
+pub const BOOT_FRESH_MS: u64 = 60 * 60 * 1000;
+/// The longest a missing job's reason is said, on a phone.
+pub const REASON_MAX: usize = 160;
 /// A status message every this many hours of the local day.
 pub const EVERY_HOURS: i8 = 3;
 /// The widest a status table's line may be on a phone.
@@ -105,6 +119,42 @@ pub struct HostState {
     /// Each finding alerted and not yet recovered, by identity.
     #[serde(default)]
     pub alerted: BTreeMap<String, Alerted>,
+    /// The boot last reported, by its boot time.
+    #[serde(default)]
+    pub last_boot_ms: Option<u64>,
+}
+
+/// The boot report (galata-datawatch, `scripts/boot-report.sh`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BootReport {
+    pub schema: u32,
+    /// When the Mac booted: the boot's identity.
+    pub boot_ms: u64,
+    /// When the report began waiting, about the session's start.
+    pub started_ms: u64,
+    pub written_ms: u64,
+    /// Seconds until every kept-alive job ran; `None` when some never did.
+    pub took_s: Option<u64>,
+    /// How many jobs it waited for.
+    pub jobs: u32,
+    #[serde(default)]
+    pub missing: Vec<MissingJob>,
+    #[serde(default)]
+    pub host: Vec<HostSetting>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MissingJob {
+    pub label: String,
+    pub reason: String,
+}
+
+/// A setting an unattended restart needs of the Mac, and whether it holds.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HostSetting {
+    pub name: String,
+    pub ok: bool,
+    pub verdict: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -384,7 +434,96 @@ pub fn run(paths: &Paths, now_ms: u64) -> Result<Option<Outcome>, CheckError> {
     let config = check::load_config(paths)?;
     let before: HostState = files::read_json(&paths.host())?.unwrap_or_default();
     let snapshot = read_snapshot(paths)?;
-    Ok(step(&before, snapshot.as_ref(), &config.digest.zone, now_ms))
+    let boot = read_boot_report(paths)?;
+    let outcome = step(&before, snapshot.as_ref(), &config.digest.zone, now_ms);
+    let name = snapshot.as_ref().map_or("host", Snapshot::host_name);
+    Ok(with_boot(outcome, &before, boot.as_ref(), name, now_ms))
+}
+
+/// `outcome` with the boot report's say added: its alert, and the boot kept.
+/// A boot said needs no snapshot: the report is its own evidence.
+pub fn with_boot(outcome: Option<Outcome>, before: &HostState, boot: Option<&BootReport>, name: &str, now_ms: u64) -> Option<Outcome> {
+    let base = outcome.as_ref().map_or(before, |o| &o.state);
+    let Some((state, alert)) = boot_step(base, boot, name, now_ms) else {
+        return outcome;
+    };
+    let mut outcome = outcome.unwrap_or(Outcome { alerts: Vec::new(), state: before.clone() });
+    outcome.state = state;
+    outcome.alerts.extend(alert);
+    Some(outcome)
+}
+
+/// The boot report judged against what was said before. **Pure.** `None`
+/// when there is nothing to change: no report, or its boot already said.
+/// Otherwise the state with the boot kept, and the alert, unless the report
+/// was first seen too long after it was written.
+pub fn boot_step(before: &HostState, boot: Option<&BootReport>, name: &str, now_ms: u64) -> Option<(HostState, Option<Alert>)> {
+    let boot = boot?;
+    if before.last_boot_ms == Some(boot.boot_ms) {
+        return None;
+    }
+    let mut state = before.clone();
+    state.last_boot_ms = Some(boot.boot_ms);
+    if now_ms.saturating_sub(boot.written_ms) > BOOT_FRESH_MS {
+        return Some((state, None));
+    }
+    let alert = host_alert(format!("host-rebooted-{}", boot.boot_ms), Kind::HostRebooted, now_ms, &boot_message(boot, name));
+    Some((state, Some(alert)))
+}
+
+/// The boot's message: back in so many seconds, or what is not running and
+/// why; and each setting a next reboot needs that does not hold.
+pub fn boot_message(boot: &BootReport, name: &str) -> Message {
+    let booted = utc(boot.boot_ms);
+    let mut m = match boot.took_s {
+        Some(took) if boot.missing.is_empty() => Message::new()
+            .icon("🔁")
+            .line(vec![bold(format!("{name} rebooted: back in {}", seconds(took)))])
+            .line(vec![text(format!("{} jobs running · booted {booted}", boot.jobs))]),
+        _ => {
+            let waited = boot.written_ms.saturating_sub(boot.started_ms) / 1000;
+            let mut m = Message::new()
+                .icon("⚠️")
+                .line(vec![bold(format!(
+                    "{name} rebooted: {} of {} jobs not running after {}",
+                    boot.missing.len(),
+                    boot.jobs,
+                    seconds(waited)
+                ))])
+                .line(vec![text(format!("booted {booted}"))]);
+            for job in &boot.missing {
+                let label = job.label.strip_prefix("com.galata.").unwrap_or(&job.label);
+                m = m.line(vec![bold(label.to_string()), text(format!(": {}", clip(&job.reason, REASON_MAX)))]);
+            }
+            m
+        }
+    };
+    for setting in boot.host.iter().filter(|s| !s.ok) {
+        m = m.line(vec![text(format!("⚠️ {}: {}", setting.name, clip(&setting.verdict, REASON_MAX)))]);
+    }
+    m
+}
+
+fn seconds(s: u64) -> String {
+    if s < 60 { format!("{s}s") } else { format!("{}m {}s", s / 60, s % 60) }
+}
+
+fn clip(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        s.to_string()
+    } else {
+        format!("{}…", s.chars().take(max - 1).collect::<String>())
+    }
+}
+
+/// The boot report, or `None` when there is none or it cannot be read: one
+/// of another schema, or half written, is none.
+pub fn read_boot_report(paths: &Paths) -> io::Result<Option<BootReport>> {
+    match fs::read(paths.boot_report()) {
+        Ok(bytes) => Ok(serde_json::from_slice::<BootReport>(&bytes).ok().filter(|b| b.schema == BOOT_SCHEMA)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// Keep what was said, once it is out.
@@ -637,5 +776,106 @@ mod tests {
         assert_eq!(Kind::HostStatus.event_name(), "account.host_status");
         assert_eq!(Kind::HostFinding.event_name(), "account.host_finding");
         assert_eq!(Kind::HostRecovered.event_name(), "account.host_recovered");
+        assert_eq!(Kind::HostRebooted.event_name(), "account.host_rebooted");
+    }
+
+    fn boot(boot_ms: u64, written_ms: u64, took_s: Option<u64>, missing: &[(&str, &str)]) -> BootReport {
+        BootReport {
+            schema: BOOT_SCHEMA,
+            boot_ms,
+            started_ms: written_ms - 300_000,
+            written_ms,
+            took_s,
+            jobs: 19,
+            missing: missing.iter().map(|(l, r)| MissingJob { label: l.to_string(), reason: r.to_string() }).collect(),
+            host: vec![
+                HostSetting { name: "automatic login".into(), ok: true, verdict: "as sercan".into() },
+                HostSetting { name: "screen lock".into(), ok: true, verdict: "immediate".into() },
+            ],
+        }
+    }
+
+    #[test]
+    fn a_boot_that_came_back_is_said_once() {
+        let t = off_slot();
+        let b = boot(t - 600_000, t - 60_000, Some(47), &[]);
+        let (state, alert) = boot_step(&HostState::default(), Some(&b), "studio", t).unwrap();
+        let alert = alert.expect("said");
+        assert_eq!(alert.kind, Kind::HostRebooted);
+        assert_eq!(alert.kind.topic(), crate::alert::Topic::Ops);
+        assert_eq!(alert.id, format!("host-rebooted-{}", t - 600_000));
+        assert!(alert.text.starts_with("studio rebooted: back in 47s\n19 jobs running · booted "), "{}", alert.text);
+        assert_eq!(state.last_boot_ms, Some(t - 600_000));
+        assert_eq!(boot_step(&state, Some(&b), "studio", t + 300_000), None, "never again for that boot");
+    }
+
+    #[test]
+    fn a_boot_that_did_not_come_back_names_each_job_and_why() {
+        let t = off_slot();
+        let long = "the vault did not answer at http://127.0.0.1:8750, so markets's secrets cannot be read — start the vault; markets's token is not the problem (the vault would not open: could not reach it)";
+        let mut b = boot(t - 600_000, t - 60_000, None, &[("com.galata.markets", long), ("com.galata.mcp", "not running (launchd last exit 78)")]);
+        b.host[0] = HostSetting { name: "automatic login".into(), ok: false, verdict: "off".into() };
+        let alert = boot_step(&HostState::default(), Some(&b), "studio", t).unwrap().1.unwrap();
+        let lines: Vec<&str> = alert.text.lines().collect();
+        assert_eq!(lines[0], "studio rebooted: 2 of 19 jobs not running after 5m 0s");
+        assert!(lines[2].starts_with("markets: the vault did not answer"), "{}", lines[2]);
+        assert!(lines[2].chars().count() <= "markets: ".len() + REASON_MAX, "clipped: {}", lines[2]);
+        assert!(lines[2].ends_with('…'));
+        assert_eq!(lines[3], "mcp: not running (launchd last exit 78)");
+        assert_eq!(lines[4], "⚠️ automatic login: off");
+        assert!(!alert.text.contains("screen lock"), "a setting that holds is not said");
+    }
+
+    #[test]
+    fn a_boot_report_first_seen_late_is_kept_and_not_said() {
+        let t = off_slot();
+        let b = boot(t - 5 * 3_600_000, t - 2 * 3_600_000, Some(30), &[]);
+        let (state, alert) = boot_step(&HostState::default(), Some(&b), "studio", t).unwrap();
+        assert_eq!(alert, None);
+        assert_eq!(state.last_boot_ms, Some(b.boot_ms), "kept, so the next boot is the one said");
+    }
+
+    #[test]
+    fn a_new_boot_after_one_said_is_said() {
+        let t = off_slot();
+        let first = boot(t - 86_400_000, t - 86_000_000, Some(40), &[]);
+        let (state, _) = boot_step(&HostState::default(), Some(&first), "studio", t - 86_000_000).unwrap();
+        let second = boot(t - 600_000, t - 60_000, Some(52), &[]);
+        assert!(boot_step(&state, Some(&second), "studio", t).unwrap().1.is_some());
+    }
+
+    #[test]
+    fn a_boot_is_said_beside_the_host_findings_and_without_a_snapshot() {
+        let t = off_slot();
+        let b = boot(t - 600_000, t - 60_000, Some(47), &[]);
+        // Never measured, no snapshot: the boot is still said.
+        let o = with_boot(None, &HostState::default(), Some(&b), "host", t).unwrap();
+        assert_eq!(o.alerts.iter().map(|a| a.kind).collect::<Vec<_>>(), [Kind::HostRebooted]);
+        assert!(!o.state.seen, "a boot report is not a snapshot");
+        // Beside a disk finding: both said, both kept.
+        let disk = step(&HostState::default(), Some(&snap(t, 95, "normal")), "UTC", t);
+        let o = with_boot(disk, &HostState::default(), Some(&b), "studio", t).unwrap();
+        let mut said = o.alerts.iter().map(|a| a.kind).collect::<Vec<_>>();
+        said.sort_by_key(|k| format!("{k:?}"));
+        assert_eq!(said, [Kind::HostFinding, Kind::HostRebooted]);
+        assert!(o.state.alerted.contains_key(DISK) && o.state.last_boot_ms == Some(b.boot_ms));
+        // No report: the outcome is as it was.
+        assert_eq!(with_boot(None, &HostState::default(), None, "host", t), None);
+    }
+
+    #[test]
+    fn a_boot_report_of_another_schema_or_half_written_is_none_and_the_collectors_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path());
+        assert_eq!(read_boot_report(&paths).unwrap(), None);
+        std::fs::write(paths.boot_report(), "{\"schema\":2,\"boot_ms\":1}").unwrap();
+        assert_eq!(read_boot_report(&paths).unwrap(), None);
+        std::fs::write(paths.boot_report(), "{\"schema\":1,").unwrap();
+        assert_eq!(read_boot_report(&paths).unwrap(), None);
+        // As scripts/boot-report.sh writes it.
+        let line = r#"{"schema": 1, "boot_ms": 1797167728000, "started_ms": 1797178481536, "written_ms": 1797178481741, "took_s": null, "jobs": 19, "missing": [{"label": "com.galata.capture.hyperliquid", "reason": "refused: the vault did not answer"}], "host": [{"name": "automatic login", "ok": false, "verdict": "off"}]}"#;
+        std::fs::write(paths.boot_report(), line).unwrap();
+        let b = read_boot_report(&paths).unwrap().expect("reads");
+        assert_eq!((b.took_s, b.missing.len(), b.host[0].ok), (None, 1, false));
     }
 }

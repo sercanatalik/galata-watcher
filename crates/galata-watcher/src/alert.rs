@@ -53,6 +53,9 @@ pub enum Kind {
     HostFinding,
     /// A host finding alerted before no longer holds.
     HostRecovered,
+    /// The host booted, and whether the deployment came back after it
+    /// (`unattended-restart`).
+    HostRebooted,
     /// An algo's order filled on its paper account (`add-algo-trade-alerts`).
     AlgoTrade,
     /// An algo was enabled or disabled.
@@ -97,7 +100,7 @@ impl Kind {
             Kind::MarketUpdate | Kind::PriceMove => Topic::Markets,
             Kind::Digest | Kind::PnlSummary | Kind::OptionsDigest => Topic::Book,
             Kind::HealthFinding | Kind::HealthRecovered | Kind::HealthUnreadable | Kind::HealthReadable => Topic::Ops,
-            Kind::HostStatus | Kind::HostFinding | Kind::HostRecovered => Topic::Ops,
+            Kind::HostStatus | Kind::HostFinding | Kind::HostRecovered | Kind::HostRebooted => Topic::Ops,
             Kind::AlgoTrade | Kind::AlgoSwitch | Kind::AlgoBook | Kind::AlgoResync => Topic::Algos,
         }
     }
@@ -692,6 +695,7 @@ mod tests {
             ("host_status", "ops"),
             ("host_finding", "ops"),
             ("host_recovered", "ops"),
+            ("host_rebooted", "ops"),
             ("algo_trade", "algos"),
             ("algo_switch", "algos"),
             ("algo_book", "algos"),
