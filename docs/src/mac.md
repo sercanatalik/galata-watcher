@@ -16,6 +16,14 @@ hour: each `var/logs/*.log` over 20 MiB is copied aside compressed
 on writing with no restart. `scripts/check-rotate-logs.sh` proves it in a
 scratch folder.
 
+**After a reboot**, galata-datawatch's `com.galata.boot-report` waits up to
+five minutes for every kept-alive `com.galata.*` job, these four's included,
+and writes `var/data/boot-report.json`. The lane's host check sends it once
+per boot, in the ops topic: either "rebooted: back in 47s", or which jobs
+aren't running and why, plus any setting that a reboot with nobody present
+needs and that doesn't hold (automatic login, screen lock, restart after
+power loss). If the lane itself didn't come back, nothing is sent.
+
 | | |
 |---|---|
 | Data (configuration, cursors, alert history, cereyan's store) | `var/data/` |

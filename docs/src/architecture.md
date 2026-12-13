@@ -21,7 +21,9 @@
   cron every 15m --> flow watch-the-risk-limits --> galata-watcher-poll --limits --> galata-notify
   cron every 5m  --> flow watch-the-host --> galata-watcher-poll --host --> galata-notify
     (reads var/data/host-snapshot.json, written natively by launchd every 5m:
-     scripts/host-snapshot.sh, since the lane's container sees only its VM)
+     scripts/host-snapshot.sh, since the lane's container sees only its VM;
+     and var/data/boot-report.json, written once per session by
+     galata-datawatch's scripts/boot-report.sh: one "rebooted" alert per boot)
 ```
 
 **Alerts from the account stream.** `galata-watcher-stream` holds

@@ -64,6 +64,12 @@ impl Paths {
     pub fn host_snapshot(&self) -> PathBuf {
         self.root.join("host-snapshot.json")
     }
+    /// Written by the boot report only (galata-datawatch's
+    /// `scripts/boot-report.sh`, on the Mac, once per session): whether the
+    /// deployment came back after the last boot (`unattended-restart`).
+    pub fn boot_report(&self) -> PathBuf {
+        self.root.join("boot-report.json")
+    }
     /// Written by the poll's host mode only: the host findings already said,
     /// and the last status slot sent.
     pub fn host(&self) -> PathBuf {
