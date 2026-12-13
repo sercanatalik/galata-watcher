@@ -34,6 +34,15 @@
 # lane sends, and `send` is written. A silent lane holds every message (no
 # request to Telegram) and starts without telegram_token.
 #
+# **Where the API is reached.** On this Mac's loopback, unless this
+# machine's var/api-publish reads `tailnet`: then on its tailnet address too,
+# at port 8791 (GALATA_WATCHER_API_TAILNET_PORT), so galata-markets, in a
+# container of its own, can pass the desk's requests on (galata-datawatch's
+# admit-desk-by-tailnet-login, D9). Apple's container refuses one host port
+# published on two addresses, hence a second port. Every request still needs
+# the API's token. The file is the deployment's, untracked; absent,
+# `loopback`.
+#
 # **`exec`, so a stop reaches the service.** launchd stops a job with
 # SIGTERM. `container run` in the foreground passes it to the container's
 # process, and --rm removes the container once that exits.
@@ -48,15 +57,33 @@ export PATH="/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin"
 
 IMAGE="${GALATA_WATCHER_IMAGE:-galata-watcher:latest}"
 API_PORT="${GALATA_WATCHER_API_PORT:-8790}"
+API_TAILNET_PORT="${GALATA_WATCHER_API_TAILNET_PORT:-8791}"
 DATA="$ROOT/var/data"
 
 refuse() { echo "run-container: REFUSED — $1" >&2; exit 2; }
+
+# This Mac's tailnet address, from Tailscale's own command line.
+tailnet_address() {
+    local ts="" path state address
+    for path in "${GALATA_TAILSCALE_BIN:-}" /Applications/Tailscale.app/Contents/MacOS/Tailscale \
+                /opt/homebrew/bin/tailscale /usr/local/bin/tailscale; do
+        [[ -n "$path" && -x "$path" ]] && { ts="$path"; break; }
+    done
+    [[ -n "$ts" ]] || { echo "no Tailscale command line found (set GALATA_TAILSCALE_BIN)" >&2; return 1; }
+    state="$("$ts" status --json 2>/dev/null </dev/null | awk -F'"' '/"BackendState"/ { print $4; exit }')"
+    [[ "$state" == Running ]] || { echo "the tailnet is down (Tailscale reports '${state:-nothing}')" >&2; return 1; }
+    address="$("$ts" ip -4 2>/dev/null </dev/null | head -1)"
+    [[ "$address" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Tailscale gave no tailnet address" >&2; return 1; }
+    printf '%s' "$address"
+}
 
 CHECK=0
 if [[ "${1:-}" == --check ]]; then CHECK=1; shift; fi
 SERVICE="${1:-}"
 
 DELIVERY_FILE="$ROOT/var/lane-delivery"
+PUBLISH_FILE="$ROOT/var/api-publish"
+PUBLISH=loopback
 DELIVERY=send
 if [[ "$SERVICE" == lane && -e "$DELIVERY_FILE" ]]; then
     DELIVERY="$(tr -d '[:space:]' < "$DELIVERY_FILE")"
@@ -81,8 +108,17 @@ case "$SERVICE" in
         SECRETS_NEEDED=(api_token markets_token)
         SECRETS_ALLOWED=()
         # Bound to all of the container's interfaces so the published port
-        # reaches it; published on the Mac's loopback only (below).
+        # reaches it; published on the Mac's loopback, and its tailnet
+        # address where var/api-publish says so (below).
         ARGS=(galata-watcher-api --data /data --bind "0.0.0.0:$API_PORT")
+        if [[ -e "$PUBLISH_FILE" ]]; then
+            PUBLISH="$(tr -d '[:space:]' < "$PUBLISH_FILE")"
+            [[ "$PUBLISH" == loopback || "$PUBLISH" == tailnet ]] \
+                || refuse "$PUBLISH_FILE reads \`$PUBLISH\`; it must be \`loopback\` or \`tailnet\`"
+        fi
+        if [[ "$PUBLISH" == tailnet ]]; then
+            TAILNET="$(tailnet_address)" || refuse "var/api-publish says tailnet: $(tailnet_address 2>&1)"
+        fi
         ;;
     *)
         refuse "usage: run-container.sh [--check] lane|api"
@@ -131,7 +167,7 @@ if (( CHECK )); then
     if [[ "$SERVICE" == lane ]]; then
         echo "ready: $NAME from $IMAGE, data $DATA, secrets ${SECRETS_NEEDED[*]} in $SECRETS, delivery $DELIVERY"
     else
-        echo "ready: $NAME from $IMAGE, data $DATA, secrets ${SECRETS_NEEDED[*]} in $SECRETS"
+        echo "ready: $NAME from $IMAGE, data $DATA, secrets ${SECRETS_NEEDED[*]} in $SECRETS, on 127.0.0.1:$API_PORT${TAILNET:+ and $TAILNET:$API_TAILNET_PORT}"
     fi
     exit 0
 fi
@@ -152,5 +188,6 @@ run=(container run --rm --name "$NAME"
      -v "$SECRETS:/run/secrets")
 if [[ "$SERVICE" == api ]]; then
     run+=(-p "127.0.0.1:$API_PORT:$API_PORT")
+    [[ -n "${TAILNET:-}" ]] && run+=(-p "$TAILNET:$API_TAILNET_PORT:$API_PORT")
 fi
 exec "${run[@]}" "$IMAGE" "${ARGS[@]+"${ARGS[@]}"}"
