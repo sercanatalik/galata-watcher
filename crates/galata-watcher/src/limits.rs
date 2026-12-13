@@ -281,8 +281,41 @@ pub fn step(saved: &Saved, answer: Option<&Value>, now_ms: u64) -> Option<Outcom
     })
 }
 
+/// **When the limits were last read** (`watcher-config-api`, "Health
+/// states when the risk limits were last read"): the last usable answer's
+/// time, and the last error with its time. Kept in its own file, written on
+/// every run; it changes nothing the check alerts or when.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ReadHealth {
+    pub last_read_ms: Option<u64>,
+    pub last_error: Option<String>,
+    pub last_error_ms: Option<u64>,
+}
+
+impl ReadHealth {
+    /// After a run at `now_ms`: a usable answer moves the last read; an
+    /// error is kept with its time, and the last read stays.
+    pub fn after(mut self, now_ms: u64, read: Result<(), String>) -> ReadHealth {
+        match read {
+            Ok(()) => self.last_read_ms = Some(now_ms),
+            Err(e) => {
+                self.last_error = Some(e);
+                self.last_error_ms = Some(now_ms);
+            }
+        }
+        self
+    }
+}
+
+/// Keep what this run's read came to beside the last one's.
+fn record_read(paths: &Paths, now_ms: u64, read: Result<(), String>) -> io::Result<()> {
+    let kept: ReadHealth = files::read_json(&paths.limits_read())?.unwrap_or_default();
+    files::write_json(&paths.limits_read(), &kept.after(now_ms, read))
+}
+
 /// One quarter hour: ask `/v1/risk` and judge it. `Ok(None)` when no answer
-/// could be had, which says nothing.
+/// could be had, which says nothing. Either way, what the read came to is
+/// kept for `/health`.
 pub async fn run(
     galata: &check::Markets,
     paths: &Paths,
@@ -294,10 +327,17 @@ pub async fn run(
         Ok(a) => a,
         Err(e) => {
             eprintln!("risk limits: no answer: {e}");
+            record_read(paths, now_ms, Err(format!("no answer: {e}")))?;
             return Ok(None);
         }
     };
-    Ok(step(&saved, Some(&answer), now_ms))
+    let outcome = step(&saved, Some(&answer), now_ms);
+    let read = match &outcome {
+        Some(_) => Ok(()),
+        None => Err("the answer stated no limits".to_string()),
+    };
+    record_read(paths, now_ms, read)?;
+    Ok(outcome)
 }
 
 /// Record the alerts, then keep the states.
@@ -314,6 +354,34 @@ mod tests {
     use serde_json::json;
     use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn a_good_read_moves_the_last_read_and_a_failed_one_keeps_it() {
+        let never = ReadHealth::default();
+        assert_eq!(never.last_read_ms, None, "not read before the first read");
+        let read = never.after(1_000, Ok(()));
+        assert_eq!(read.last_read_ms, Some(1_000));
+        assert_eq!(read.last_error, None);
+        let failed = read.after(2_000, Err("no answer".into()));
+        assert_eq!(failed.last_read_ms, Some(1_000), "the last good read is kept");
+        assert_eq!(failed.last_error.as_deref(), Some("no answer"));
+        assert_eq!(failed.last_error_ms, Some(2_000));
+        let again = failed.after(3_000, Ok(()));
+        assert_eq!(again.last_read_ms, Some(3_000));
+        assert_eq!(again.last_error_ms, Some(2_000), "the last error stays stated");
+    }
+
+    #[test]
+    fn each_run_keeps_its_read_in_its_own_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::new(dir.path());
+        record_read(&paths, 1_000, Ok(())).unwrap();
+        record_read(&paths, 2_000, Err("no answer".into())).unwrap();
+        let kept: ReadHealth = files::read_json(&paths.limits_read()).unwrap().unwrap();
+        assert_eq!(kept.last_read_ms, Some(1_000));
+        assert_eq!(kept.last_error_ms, Some(2_000));
+        assert!(!paths.health().exists(), "health.json is the main check's alone");
+    }
 
     // Placeholder figures only: never the real limit or book.
     const NOW: u64 = 1_797_000_000_000;

@@ -79,6 +79,13 @@ impl Paths {
     pub fn limits(&self) -> PathBuf {
         self.root.join("limits.json")
     }
+    /// Written by the poll's limits mode only, on every run: when the
+    /// limits were last read with a usable answer, and the last error with
+    /// its time (`limits::ReadHealth`). Apart from `health.json`, which the
+    /// main check writes whole.
+    pub fn limits_read(&self) -> PathBuf {
+        self.root.join("limits-read.json")
+    }
     /// Written by galata-watcher-stream only: the last account event
     /// handled, and what it holds and remembers (`stream::StreamState`).
     pub fn stream(&self) -> PathBuf {
