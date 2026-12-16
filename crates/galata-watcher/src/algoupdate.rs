@@ -8,7 +8,7 @@
 //! drill-down, read at its three levels.
 //!
 //! ```text
-//!   /v1/strategies/{venue}/{alias}?period=24h|30d|all     each strategy's total
+//!   /v1/strategies/{venue}/{alias}?period=3h|6h|24h|30d|all   each strategy's total
 //!   /v1/strategies/{venue}/{alias}/{strategy}             its instruments
 //!   /v1/strategies/{venue}/{alias}/{strategy}/fills       its fills
 //! ```
@@ -17,6 +17,13 @@
 //! the open positions' unrealised PnL as well, and the update says so. A
 //! paper account's drill-down covers its newest epoch, so its All counts
 //! from the last reset.
+//!
+//! **A strategy's PnL start** (`add-strategy-pnl-start`): galata-markets
+//! counts a strategy with a start from it, every period clamped to it, and
+//! states it as `pnl_from`. The update says so beneath the grid, one line per
+//! such strategy: `a1: All from 16 Dec 04:33.`, in the digest's zone. The
+//! 3h and 6h periods are newer than the rest: a galata-markets that refuses
+//! them (400) reads `n/a` there, never an unreadable account.
 //!
 //! **Only the algos' own strategies are listed** (design D3): on each
 //! covered account, the strategies named for a registered algo that trades
@@ -55,7 +62,15 @@ pub const LAST_TRADES: usize = 3;
 /// How far back a trade may be.
 const TRADES_MS: u64 = 30 * DAY_MS;
 /// The periods asked of the drill-down, in the grid's order.
-const PERIODS: [&str; 3] = ["24h", "30d", "all"];
+const PERIODS: [&str; 5] = ["3h", "6h", "24h", "30d", "all"];
+/// The grid's columns, as [`PERIODS`] are headed.
+const HEADS: [&str; 5] = ["3h", "6h", "24h", "30D", "All"];
+/// Where 24 hours is in [`PERIODS`].
+pub const DAY: usize = 2;
+/// Where `all` is in [`PERIODS`].
+pub const ALL: usize = 4;
+/// The periods a galata-markets from before them refuses.
+const SHORT: usize = 2;
 /// How galata-markets names the one fill that states an opening holding:
 /// never a trade.
 const OPENING_ORDER: &str = "opening:";
@@ -99,8 +114,11 @@ pub struct Strategy {
     pub account: AccountRef,
     /// As the drill-down names it, which is its algo's name.
     pub name: String,
-    /// Its total over 24 hours, 30 days and all of its history.
-    pub windows: [Option<Decimal>; 3],
+    /// Its total over each of [`PERIODS`]: 3, 6 and 24 hours, 30 days and
+    /// all of its history (from its start, where it has one).
+    pub windows: [Option<Decimal>; 5],
+    /// Its PnL start, in microseconds, where galata-markets states one.
+    pub from_us: Option<i64>,
     /// Whether the drill-down states an exposure for it.
     pub holds: bool,
     pub holdings: Vec<Holding>,
@@ -109,7 +127,7 @@ pub struct Strategy {
 impl Strategy {
     /// Holding nothing, with nothing over 24 hours: it has no row.
     pub fn is_idle(&self) -> bool {
-        !self.holds && self.holdings.is_empty() && self.windows[0].is_some_and(|d| d.round_dp(2).is_zero())
+        !self.holds && self.holdings.is_empty() && self.windows[DAY].is_some_and(|d| d.round_dp(2).is_zero())
     }
 }
 
@@ -129,6 +147,9 @@ pub struct Book {
     pub unreadable: Vec<AccountRef>,
     /// The newest trades, newest first.
     pub trades: Vec<Trade>,
+    /// The digest's zone, an IANA name, for a start's time: UTC where it is
+    /// empty or unknown.
+    pub zone: String,
 }
 
 impl Book {
@@ -187,11 +208,12 @@ fn exposed(row: &Value) -> bool {
 }
 
 /// The strategies of one account, from its drill-down for each of
-/// [`PERIODS`]: in the order `all` names them, then any only a period names.
-pub fn strategies(account: &AccountRef, answers: &[Value; 3]) -> Vec<Strategy> {
+/// [`PERIODS`]: in the order `all` names them, then 24 hours, then any only
+/// another period names.
+pub fn strategies(account: &AccountRef, answers: &[Value; 5]) -> Vec<Strategy> {
     let rows = |answer: &Value| -> Vec<Value> { answer["strategies"].as_array().cloned().unwrap_or_default() };
     let mut names: Vec<String> = Vec::new();
-    for answer in [&answers[2], &answers[0], &answers[1]] {
+    for answer in [ALL, DAY, 0, 1, 3].map(|i| &answers[i]) {
         for row in rows(answer) {
             if let Some(name) = row["strategy"].as_str().filter(|n| !names.iter().any(|m| m == n)) {
                 names.push(name.to_string());
@@ -202,10 +224,12 @@ pub fn strategies(account: &AccountRef, answers: &[Value; 3]) -> Vec<Strategy> {
         .into_iter()
         .map(|name| {
             let of = |answer: &Value| rows(answer).into_iter().find(|r| r["strategy"].as_str() == Some(name.as_str()));
-            let windows = [0, 1, 2].map(|i| of(&answers[i]).and_then(|r| dec(&r["total"])));
+            let windows = [0, 1, 2, 3, 4].map(|i| of(&answers[i]).and_then(|r| dec(&r["total"])));
             // Exposure is as of now whatever the period: any answer states it.
             let holds = answers.iter().any(|a| of(a).is_some_and(|r| exposed(&r)));
-            Strategy { part: Part::of(account), account: account.clone(), name, windows, holds, holdings: Vec::new() }
+            // The start is the strategy's whatever the period.
+            let from_us = answers.iter().find_map(|a| of(a).and_then(|r| r["pnl_from"].as_i64()));
+            Strategy { part: Part::of(account), account: account.clone(), name, windows, from_us, holds, holdings: Vec::new() }
         })
         .collect()
 }
@@ -262,9 +286,14 @@ fn segment(s: &str) -> String {
 /// for one of `algos`, the algos trading on it.
 async fn account(client: &Client, account: &AccountRef, algos: &[&str], now_ms: u64) -> Result<(Vec<Strategy>, Vec<Trade>), ClientError> {
     let base = format!("/v1/strategies/{}/{}", segment(&account.venue), segment(&account.alias));
-    let mut answers: [Value; 3] = Default::default();
-    for (answer, period) in answers.iter_mut().zip(PERIODS) {
-        *answer = client.get_json(&base, &[("period", period.to_string())]).await?;
+    let mut answers: [Value; 5] = Default::default();
+    for (i, (answer, period)) in answers.iter_mut().zip(PERIODS).enumerate() {
+        *answer = match client.get_json(&base, &[("period", period.to_string())]).await {
+            Ok(answer) => answer,
+            // A galata-markets from before the short periods: `n/a` there.
+            Err(ClientError::Refused { status: 400, .. }) if i < SHORT => Value::Null,
+            Err(e) => return Err(e),
+        };
     }
     let mut found = strategies(account, &answers);
     found.retain(|s| algos.contains(&s.name.as_str()));
@@ -286,8 +315,8 @@ async fn account(client: &Client, account: &AccountRef, algos: &[&str], now_ms: 
 
 /// Every covered account's strategies. An account that cannot be read is
 /// kept as unreadable, never a failed update; the registry is the caller's.
-pub async fn read(client: &Client, listed: &[AlgoListed], now_ms: u64) -> Book {
-    let mut book = Book::default();
+pub async fn read(client: &Client, listed: &[AlgoListed], zone: &str, now_ms: u64) -> Book {
+    let mut book = Book { zone: zone.to_string(), ..Book::default() };
     let mut traded = Vec::new();
     for a in covered(listed) {
         let algos: Vec<&str> = listed.iter().filter(|l| l.account() == a).map(|l| l.name.as_str()).collect();
@@ -303,21 +332,58 @@ pub async fn read(client: &Client, listed: &[AlgoListed], now_ms: u64) -> Book {
     book
 }
 
+/// A grid figure in five characters or fewer, so that five periods fit the
+/// phone: whole dollars below $1,000 (`+999`), then `+1.2k`, `+12k`, `+123k`,
+/// `+1.2M`, `+12M`. The unit is chosen on the rounded figure.
+pub fn cell(d: Decimal) -> String {
+    use rust_decimal::RoundingStrategy::MidpointAwayFromZero as Away;
+    let a = d.abs();
+    let whole = a.round_dp_with_strategy(0, Away);
+    let sign = if d.is_sign_negative() && !whole.is_zero() { "-" } else { "+" };
+    let thousand = Decimal::from(1_000);
+    if whole < thousand {
+        return format!("{sign}{whole}");
+    }
+    let (k, m) = (a / thousand, a / Decimal::from(1_000_000));
+    if k.round_dp_with_strategy(1, Away) < Decimal::TEN {
+        format!("{sign}{:.1}k", k.round_dp_with_strategy(1, Away))
+    } else if k.round_dp_with_strategy(0, Away) < thousand {
+        format!("{sign}{}k", k.round_dp_with_strategy(0, Away))
+    } else if m.round_dp_with_strategy(1, Away) < Decimal::TEN {
+        format!("{sign}{:.1}M", m.round_dp_with_strategy(1, Away))
+    } else {
+        format!("{sign}{}M", m.round_dp_with_strategy(0, Away))
+    }
+}
+
+/// A start as the update states it, in `zone` (UTC where it is unknown):
+/// `16 Dec 04:33`.
+pub fn start(from_us: i64, zone: &str) -> String {
+    let tz = jiff::tz::TimeZone::get(zone).unwrap_or(jiff::tz::TimeZone::UTC);
+    match jiff::Timestamp::from_microsecond(from_us) {
+        Ok(t) => t.to_zoned_datetime(tz).strftime("%d %b %H:%M").to_string(),
+        Err(_) => "n/a".into(),
+    }
+}
+
 /// The update as it is sent, headed `time` (design D4). `display` names an
 /// account that could not be read.
 pub fn message(time: &str, book: &Book, display: &names::Display, now_ms: u64) -> Message {
     let short = |d: Option<Decimal>| d.map_or("n/a".into(), daypnl::short);
+    let grid = |d: Option<Decimal>| d.map_or("n/a".into(), cell);
     let fit = Fit { width: WIDTH, shrink: 0 };
     let mut m = Message::new().icon("🤖").line(vec![bold(format!("Algo book, {time}"))]);
 
-    let mut rows = vec![vec!["PnL ($)".to_string(), "24h".into(), "30D".into(), "All".into()]];
+    let mut rows = vec![std::iter::once("PnL ($)".to_string()).chain(HEADS.map(String::from)).collect::<Vec<_>>()];
     for part in book.parts() {
-        rows.push(vec![part.name().to_string(), short(book.total(part, 0)), short(book.total(part, 1)), short(book.total(part, 2))]);
+        rows.push(std::iter::once(part.name().to_string()).chain((0..PERIODS.len()).map(|w| grid(book.total(part, w)))).collect());
         for s in book.stated().filter(|s| s.part == part) {
-            rows.push(vec![format!(" {}", s.name), short(s.windows[0]), short(s.windows[1]), short(s.windows[2])]);
+            rows.push(std::iter::once(format!(" {}", s.name)).chain(s.windows.map(grid)).collect());
         }
     }
-    m = m.table_fit(rows, &[Align::Left, Align::Right, Align::Right, Align::Right], 1, fit);
+    let mut align = vec![Align::Left];
+    align.extend([Align::Right; 5]);
+    m = m.table_fit(rows, &align, 1, fit);
 
     let holding: Vec<&Strategy> = book.stated().filter(|s| !s.holdings.is_empty()).collect();
     let shown = names::names(
@@ -362,13 +428,19 @@ pub fn message(time: &str, book: &Book, display: &names::Display, now_ms: u64) -
     }
 
     if book.stated().next().is_some() {
-        m = m.line(vec![words("24h/30D realised; All with open.")]);
+        m = m.line(vec![words(FOOTNOTE)]);
+    }
+    for s in book.stated().filter(|s| s.from_us.is_some()) {
+        m = m.line(vec![words(format!("{}: All from {}.", s.name, start(s.from_us.unwrap_or_default(), &book.zone)))]);
     }
     for a in &book.unreadable {
         m = m.line(vec![words(format!("{}: could not be read.", display.of(a)))]);
     }
     m
 }
+
+/// What the grid's figures are: every period but All is realised.
+pub const FOOTNOTE: &str = "3h-30D realised; All with open.";
 
 #[derive(Debug)]
 pub struct Outcome {
@@ -397,7 +469,7 @@ pub async fn run(galata: &check::Markets, paths: &Paths, now_ms: u64) -> Result<
         return Ok(None);
     };
     let client = &galata.client()?;
-    let body = body(client, &slot.time, now_ms).await?;
+    let body = body(client, &slot.time, &config.digest.zone, now_ms).await?;
     let alert = body.map(|body| {
         Alert {
             id: format!("algo-book-{}", slot.id),
@@ -419,15 +491,15 @@ pub async fn run(galata: &check::Markets, paths: &Paths, now_ms: u64) -> Result<
     Ok(Some(Outcome { alert, sent: Sent { last_slot: Some(slot.id), last_ms: Some(now_ms) } }))
 }
 
-/// The update as it is sent at `now_ms`, headed `time`: none where there is
-/// nothing to state.
-pub async fn body(client: &Client, time: &str, now_ms: u64) -> Result<Option<Message>, CheckError> {
+/// The update as it is sent at `now_ms`, headed `time`, a start's time in
+/// `zone`: none where there is nothing to state.
+pub async fn body(client: &Client, time: &str, zone: &str, now_ms: u64) -> Result<Option<Message>, CheckError> {
     let listed = match client.algos().await {
         Ok(listed) => listed,
         Err(ClientError::Refused { status: 404, .. }) => Vec::new(),
         Err(e) => return Err(e.into()),
     };
-    let book = read(client, &listed, now_ms).await;
+    let book = read(client, &listed, zone, now_ms).await;
     if !book.says_something() {
         return Ok(None);
     }
@@ -472,12 +544,14 @@ mod tests {
         serde_json::from_value(json!({"name": name, "alias": alias, "enabled": true, "account": account})).unwrap()
     }
 
-    fn strategy(account: AccountRef, name: &str, windows: [Option<&str>; 3], holdings: &[(&str, Option<&str>, Option<&str>)]) -> Strategy {
+    /// `windows`: 3h, 6h, 24h, 30d, all.
+    fn strategy(account: AccountRef, name: &str, windows: [Option<&str>; 5], holdings: &[(&str, Option<&str>, Option<&str>)]) -> Strategy {
         Strategy {
             part: Part::of(&account),
             account,
             name: name.into(),
             windows: windows.map(|w| w.map(d)),
+            from_us: None,
             holds: !holdings.is_empty(),
             holdings: holdings.iter().map(|(m, v, u)| Holding { market: m.to_string(), value: v.map(d), unrealised: u.map(d) }).collect(),
         }
@@ -494,11 +568,12 @@ mod tests {
     fn example() -> Book {
         Book {
             strategies: vec![
-                strategy(live(), "a1", [Some("120"), Some("573.4"), Some("610")], &[("BTC", Some("12000"), Some("480"))]),
-                strategy(paper("p2"), "a2", [Some("100"), Some("100"), Some("104")], &[("ETH", Some("-574"), Some("3"))]),
-                strategy(paper("p3"), "a3", [Some("-30"), Some("-30"), Some("-17")], &[]),
+                strategy(live(), "a1", [Some("20"), Some("45"), Some("120"), Some("573.4"), Some("610")], &[("BTC", Some("12000"), Some("480"))]),
+                strategy(paper("p2"), "a2", [Some("0"), Some("100"), Some("100"), Some("100"), Some("104")], &[("ETH", Some("-574"), Some("3"))]),
+                strategy(paper("p3"), "a3", [Some("0"), Some("-30"), Some("-30"), Some("-30"), Some("-17")], &[]),
             ],
             unreadable: Vec::new(),
+            zone: "UTC".into(),
             trades: vec![
                 trade("a2", "ETH", Side::Sell, "0.3955", "1451.2", NOW - 2 * HOUR),
                 trade("a1", "BTC", Side::Buy, "0.03266", "61240", NOW - 5 * HOUR),
@@ -529,26 +604,30 @@ mod tests {
         let flat = json!({});
         let long = json!({"BTC": {"net": "12000", "units": 0.2}});
         let answers = [
+            json!({"strategies": [row("a1", json!("20"), long.clone())]}),
+            // A galata-markets from before the 6h period.
+            Value::Null,
             json!({"strategies": [row("a1", json!("120"), long.clone()), row("hand", json!("15.5"), flat.clone())]}),
             json!({"strategies": [row("a1", json!("573.4"), long.clone())]}),
             json!({"strategies": [row("a1", json!("610"), long), row("opening", Value::Null, flat)]}),
         ];
         let found = strategies(&live(), &answers);
         assert_eq!(found.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["a1", "opening", "hand"], "as `all` names them, then the rest");
-        assert_eq!(found[0].windows, [Some(d("120")), Some(d("573.4")), Some(d("610"))]);
+        assert_eq!(found[0].windows, [Some(d("20")), None, Some(d("120")), Some(d("573.4")), Some(d("610"))]);
         assert!(found[0].holds && found[0].part == Part::Live);
         // A total the drill-down does not state, and a window that does not
         // name the strategy.
-        assert_eq!(found[1].windows, [None, None, None]);
-        assert_eq!(found[2].windows, [Some(d("15.5")), None, None]);
+        assert_eq!(found[1].windows, [None; 5]);
+        assert_eq!(found[2].windows, [None, None, Some(d("15.5")), None, None]);
         assert!(!found[2].holds);
+        assert!(found.iter().all(|s| s.from_us.is_none()));
         assert_eq!(strategies(&paper("p2"), &Default::default()), []);
     }
 
     #[test]
     fn a_holding_that_cannot_be_valued_still_counts_as_held() {
         let row = json!({"strategy": "a1", "total": "0", "exposure": {}, "unvalued": [{"ticker": "ZZZ"}]});
-        let answers = [json!({"strategies": [row.clone()]}), json!({"strategies": [row.clone()]}), json!({"strategies": [row]})];
+        let answers = [0; 5].map(|_| json!({"strategies": [row.clone()]}));
         let found = strategies(&live(), &answers);
         assert!(found[0].holds && !found[0].is_idle());
     }
@@ -575,21 +654,21 @@ mod tests {
     #[test]
     fn an_idle_strategy_has_no_row_and_still_counts_in_its_total() {
         let mut book = example();
-        book.strategies.push(strategy(paper("p5"), "a5", [Some("0.001"), Some("40"), Some("-12")], &[]));
+        book.strategies.push(strategy(paper("p5"), "a5", [Some("0"), Some("0"), Some("0.001"), Some("40"), Some("-12")], &[]));
         let t = text(&book);
         assert!(!t.contains("a5"), "{t}");
-        assert!(t.contains("\nPaper +70 +110 +75\n"), "{t}");
+        assert!(t.contains("\nPaper +0 +70 +70 +110 +75\n"), "{t}");
         // Nothing over 24 hours is not the same as a figure not stated.
-        let unknown = strategy(paper("p6"), "a6", [None, None, None], &[]);
+        let unknown = strategy(paper("p6"), "a6", [None; 5], &[]);
         assert!(!unknown.is_idle());
     }
 
     #[test]
     fn a_total_with_an_unknown_part_reads_n_a() {
         let mut book = example();
-        book.strategies.push(strategy(live(), "a4", [Some("0"), Some("0"), None], &[("SOL", Some("21900"), None)]));
+        book.strategies.push(strategy(live(), "a4", [Some("0"), Some("0"), Some("0"), Some("0"), None], &[("SOL", Some("21900"), None)]));
         let t = text(&book);
-        assert!(t.contains("\nLive +120 +573 n/a\n a1 +120 +573 +610\n a4 +0 +0 n/a\n"), "{t}");
+        assert!(t.contains("\nLive +20 +45 +120 +573 n/a\n a1 +20 +45 +120 +573 +610\n a4 +0 +0 +0 +0 n/a\n"), "{t}");
         assert!(t.contains("\na4\n SOL +21.9k n/a\n"), "{t}");
     }
 
@@ -599,12 +678,12 @@ mod tests {
         book.strategies.retain(|s| s.part == Part::Paper);
         book.trades.retain(|t| t.strategy != "a1");
         let t = text(&book);
-        assert!(!t.contains("Live") && t.contains("\nPaper +70 +70 +87\n"), "{t}");
+        assert!(!t.contains("Live") && t.contains("\nPaper +0 +70 +70 +70 +87\n"), "{t}");
     }
 
     #[test]
     fn fills_of_one_order_are_one_trade_and_an_opening_holding_is_none() {
-        let s = strategy(paper("p2"), "a2", [Some("1"), Some("1"), Some("1")], &[]);
+        let s = strategy(paper("p2"), "a2", [Some("1"); 5], &[]);
         let fill = |order: &str, trade: &str, side: &str, size: &str, price: &str, at_ms: u64| {
             json!({"venue": "paper", "account": "p2", "dex": "xyz", "ticker": "SKHX", "side": side, "size": size, "price": price,
                 "fee": "0.1", "order_id": order, "trade_id": trade, "at_micros": at_ms * 1_000})
@@ -641,12 +720,12 @@ mod tests {
         assert_eq!(
             text(&example()),
             "Algo book, 14:00\n\
-             PnL ($) 24h 30D All\n\
-             Live +120 +573 +610\n \
-             a1 +120 +573 +610\n\
-             Paper +70 +70 +87\n \
-             a2 +100 +100 +104\n \
-             a3 -30 -30 -17\n\
+             PnL ($) 3h 6h 24h 30D All\n\
+             Live +20 +45 +120 +573 +610\n \
+             a1 +20 +45 +120 +573 +610\n\
+             Paper +0 +70 +70 +70 +87\n \
+             a2 +0 +100 +100 +100 +104\n \
+             a3 +0 -30 -30 -30 -17\n\
              Positions ($) Δ uPnL\n\
              a1\n \
              BTC +12.0k +480\n\
@@ -657,7 +736,7 @@ mod tests {
              ETH 2h -574 @1,451.2\n\
              a1\n \
              BTC 5h +2,000 @61,240\n\
-             24h/30D realised; All with open."
+             3h-30D realised; All with open."
         );
         let html = message("14:00", &example(), &names::Display::default(), NOW).html();
         assert!(html.starts_with("🤖 <b>Algo book, 14:00</b>"), "{html}");
@@ -672,7 +751,7 @@ mod tests {
         }
         book.trades.clear();
         let t = text(&book);
-        assert!(t.contains("\nNo open positions.\n24h/30D realised; All with open."), "{t}");
+        assert!(t.contains("\nNo open positions.\n3h-30D realised; All with open."), "{t}");
         assert!(!t.contains("Last trades") && !t.contains("Positions"), "{t}");
     }
 
@@ -682,17 +761,17 @@ mod tests {
         book.strategies.retain(|s| s.part == Part::Paper);
         book.unreadable.push(live());
         let t = text(&book);
-        assert!(t.contains("\nLive n/a n/a n/a\nPaper +70 +70 +87\n"), "{t}");
-        assert!(t.ends_with("24h/30D realised; All with open.\nshared: could not be read."), "{t}");
+        assert!(t.contains("\nLive n/a n/a n/a n/a n/a\nPaper +0 +70 +70 +70 +87\n"), "{t}");
+        assert!(t.ends_with("3h-30D realised; All with open.\nshared: could not be read."), "{t}");
         // Alone, it is still said.
         let alone = Book { unreadable: vec![live()], ..Book::default() };
         assert!(alone.says_something());
-        assert_eq!(text(&alone), "Algo book, 14:00\nPnL ($) 24h 30D All\nLive n/a n/a n/a\nNo open positions.\nshared: could not be read.");
+        assert_eq!(text(&alone), "Algo book, 14:00\nPnL ($) 3h 6h 24h 30D All\nLive n/a n/a n/a n/a n/a\nNo open positions.\nshared: could not be read.");
     }
 
     #[test]
     fn every_strategy_idle_says_nothing() {
-        let book = Book { strategies: vec![strategy(paper("p2"), "a2", [Some("0"), Some("40"), Some("40")], &[])], ..Book::default() };
+        let book = Book { strategies: vec![strategy(paper("p2"), "a2", [Some("0"), Some("0"), Some("0"), Some("40"), Some("40")], &[])], ..Book::default() };
         assert!(!book.says_something());
         assert!(!Book::default().says_something());
         assert!(example().says_something());
@@ -702,13 +781,14 @@ mod tests {
     fn every_row_fits_the_phone_and_a_long_name_is_shortened() {
         let long = "a-strategy-named-at-length";
         assert_eq!(long.len(), 26);
-        let big = [Some("-12345.6"), Some("98765.4"), Some("-99999")];
+        let big = [Some("-1234567.8"), Some("-999999.4"), Some("-12345.6"), Some("98765.4"), Some("-99999")];
         let book = Book {
             strategies: vec![
                 strategy(live(), long, big, &[("ETH-20270129-1600-P", Some("-123456.7"), Some("-12345.6")), ("ETH-20270429-1600-P", Some("98765"), Some("9876"))]),
                 strategy(paper("p2"), "a2", big, &[("xyz:BRENTOIL", Some("-123456.7"), None)]),
             ],
             unreadable: Vec::new(),
+            zone: String::new(),
             trades: vec![
                 trade(long, "ETH-20270429-1600-P", Side::Sell, "12.345", "1234.56", NOW - 59 * 60_000),
                 trade("a2", "xyz:BRENTOIL", Side::Buy, "1234.5678", "98765.4321", NOW - 29 * 24 * HOUR),
@@ -720,13 +800,55 @@ mod tests {
         for row in &rows {
             assert!(row.chars().count() <= WIDTH, "{row:?} in\n{html}");
         }
-        assert!(rows.iter().any(|r| r.starts_with(" a-strategy") && r.contains('…')), "{html}");
+        // Five periods of millions leave a name a few characters.
+        assert!(rows.iter().any(|r| r.starts_with(" a-") && r.contains('…')), "{html}");
         // Two trades running under one strategy share its name.
         let mut again = book.clone();
         again.trades.insert(1, trade(long, "BTC", Side::Buy, "1", "10", NOW - 2 * HOUR));
         let t = message("14:00", &again, &names::Display::default(), NOW).plain();
         assert_eq!(t.matches(long).count(), 2, "the positions and one run of trades: {t}");
         assert!(html.contains("BRENTOIL") && !html.contains("xyz:"), "{html}");
+    }
+
+    #[test]
+    fn a_grid_figure_is_five_characters_or_fewer() {
+        for (given, want) in [
+            ("0", "+0"),
+            ("-0.4", "+0"),
+            ("-0.5", "-1"),
+            ("999.4", "+999"),
+            ("999.5", "+1.0k"),
+            ("-1234", "-1.2k"),
+            ("9949", "+9.9k"),
+            ("9950", "+10k"),
+            ("-99999", "-100k"),
+            ("999499", "+999k"),
+            ("999500", "+1.0M"),
+            ("-1234567.8", "-1.2M"),
+            ("98765432", "+99M"),
+        ] {
+            assert_eq!(cell(d(given)), want, "{given}");
+            assert!(want.chars().count() <= 5);
+        }
+    }
+
+    #[test]
+    fn a_strategy_with_a_start_says_when_its_all_counts_from() {
+        let mut book = example();
+        // 2026-12-16 04:33:55 UTC.
+        book.strategies[0].from_us = Some(1_797_395_635_856_030);
+        let t = text(&book);
+        assert!(t.ends_with("3h-30D realised; All with open.\na1: All from 16 Dec 04:33."), "{t}");
+        assert_eq!(start(1_797_395_635_856_030, "Asia/Tokyo"), "16 Dec 13:33");
+        assert_eq!(start(1_797_395_635_856_030, "nowhere"), "16 Dec 04:33", "UTC where the zone is unknown");
+        // An idle strategy has no row, and no line of its own.
+        book.strategies[0] = strategy(live(), "a1", [Some("0"); 5], &[]);
+        book.strategies[0].from_us = Some(1_797_395_635_856_030);
+        assert!(!text(&book).contains("All from"), "{}", text(&book));
+        // The start is read from any period's row.
+        let row = json!({"strategy": "a1", "total": "1", "exposure": {}, "unvalued": [], "pnl_from": 1_797_395_635_856_030i64});
+        let answers = [0; 5].map(|_| json!({"strategies": [row.clone()]}));
+        assert_eq!(strategies(&live(), &answers)[0].from_us, Some(1_797_395_635_856_030));
     }
 
     #[test]

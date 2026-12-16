@@ -193,7 +193,8 @@ fn no_algo_book_update_names_the_address_or_the_account_value() {
                     part: if account.venue == "paper" { Part::Paper } else { Part::Live },
                     account,
                     name: ["a1", "a2", "hyperliquid", "opening"][i as usize].into(),
-                    windows: [maybe_signed(&mut rng, 100_000), maybe_signed(&mut rng, 100_000), maybe_signed(&mut rng, 100_000)],
+                    windows: [0; 5].map(|_| maybe_signed(&mut rng, 100_000)),
+                    from_us: (rng.below(3) == 0).then_some(1_795_000_000_000_000),
                     holds: !holdings.is_empty(),
                     holdings,
                 }
@@ -213,7 +214,7 @@ fn no_algo_book_update_names_the_address_or_the_account_value() {
             })
             .collect();
         let unreadable = if rng.below(4) == 0 { vec![AccountRef::new("hyperliquid", "acct")] } else { Vec::new() };
-        let book = Book { strategies, unreadable, trades };
+        let book = Book { strategies, unreadable, trades, zone: "UTC".into() };
         let m = galata_watcher::algoupdate::message("14:00", &book, &Default::default(), 1_795_000_000_000);
         for t in [m.plain(), m.html()] {
             assert!(!t.to_lowercase().contains(&ME[2..]), "{t}");

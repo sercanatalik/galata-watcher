@@ -7,6 +7,10 @@
 //! how many positions it holds and the largest, then the newest trade, and
 //! any account that could not be read.
 //!
+//! The grid is read in either of its layouts: `24h 30D All`, and since the
+//! short periods `3h 6h 24h 30D All`, whose footnote and its lines naming a
+//! strategy's PnL start (`a1: All from 16 Dec 04:33.`) are known too.
+//!
 //! Every line of the update must be one the rules know. One they do not
 //! makes the whole update unrecognised: nothing is said from the rest.
 
@@ -25,6 +29,8 @@ pub struct Algo {
     pub all: Option<f64>,
     /// Each open position as written, with its dollar exposure.
     pub positions: Vec<(String, Option<f64>)>,
+    /// Where its All counts from, as written (`16 Dec 04:33`).
+    pub from: Option<String>,
 }
 
 /// What the rules read from an update.
@@ -61,6 +67,8 @@ pub fn parse(text: &str) -> Result<Book, Unrecognised> {
     let mut out = Book::default();
     let mut section = Section::None;
     let mut seen_pnl = false;
+    // How many periods the grid's rows state: 3, or 5 with 3h and 6h.
+    let mut periods = 3;
     // The algo whose positions or trades the indented lines below are.
     let mut under: Option<String> = None;
     for line in lines {
@@ -69,8 +77,9 @@ pub fn parse(text: &str) -> Result<Book, Unrecognised> {
         if cells.is_empty() {
             return Err(bad(line));
         }
-        if cells == ["PnL", "($)", "24h", "30D", "All"] {
+        if cells == ["PnL", "($)", "24h", "30D", "All"] || cells == ["PnL", "($)", "3h", "6h", "24h", "30D", "All"] {
             (section, seen_pnl, under) = (Section::Pnl, true, None);
+            periods = cells.len() - 2;
             continue;
         }
         if cells == ["Positions", "($)", "Δ", "uPnL"] {
@@ -81,7 +90,16 @@ pub fn parse(text: &str) -> Result<Book, Unrecognised> {
             (section, under) = (Section::Trades, None);
             continue;
         }
-        if line == "No open positions." || line == "24h/30D realised; All with open." {
+        if line == "No open positions." || line == "24h/30D realised; All with open." || line == "3h-30D realised; All with open." {
+            (section, under) = (Section::None, None);
+            continue;
+        }
+        if let Some((name, when)) = line.strip_suffix('.').and_then(|l| l.split_once(": All from ")) {
+            if indented || name.trim().is_empty() || when.trim().is_empty() {
+                return Err(bad(line));
+            }
+            let algo = out.algos.iter_mut().find(|a| a.name == name).ok_or_else(|| bad(line))?;
+            algo.from = Some(when.to_string());
             (section, under) = (Section::None, None);
             continue;
         }
@@ -95,15 +113,15 @@ pub fn parse(text: &str) -> Result<Book, Unrecognised> {
         }
         match section {
             Section::Pnl => {
-                if cells.len() < 4 {
+                if cells.len() < periods + 1 {
                     return Err(bad(line));
                 }
-                let (name, values) = cells.split_at(cells.len() - 3);
-                let day = value(values[0]).map_err(|_| bad(line))?;
-                value(values[1]).map_err(|_| bad(line))?;
-                let all = value(values[2]).map_err(|_| bad(line))?;
+                let (name, values) = cells.split_at(cells.len() - periods);
+                let values: Vec<Option<f64>> = values.iter().map(|v| value(v)).collect::<Result<_, _>>().map_err(|_| bad(line))?;
+                // 24h is third from the end in either layout; All is last.
+                let (day, all) = (values[periods - 3], values[periods - 1]);
                 if indented {
-                    out.algos.push(Algo { name: name.join(" "), day, all, positions: Vec::new() });
+                    out.algos.push(Algo { name: name.join(" "), day, all, positions: Vec::new(), from: None });
                 } else if !matches!(name, ["Live"] | ["Paper"]) {
                     return Err(bad(line));
                 }
@@ -318,6 +336,75 @@ example: could not be read.";
         assert!(said(&FULL.replace("algo2\n ETH 3400C 11m +400", "algo2\n ETH 3400C 11m -400")).differs_from(&said(FULL)));
         assert!(said(&FULL.replace(" NVDA +900 -12\n", "")).differs_from(&said(FULL)));
         assert!(said(&FULL.replace("-120 +300 +1,400", "-120 +300 +2,400")).differs_from(&said(FULL)));
+    }
+
+    /// [`FULL`] as written since the 3h and 6h periods, with `algo-one`
+    /// counting from a start.
+    const SHORT: &str = "Algo book, 14:00\n\
+PnL ($) 3h 6h 24h 30D All\n\
+Live -5 -40 -120 +300 +1.4k\n algo-one -5 -40 -120 +300 +1.4k\n\
+Paper n/a n/a +0 +70 +24\n algo2 n/a n/a +0 +70 +24\n\
+Positions ($) Δ uPnL\n\
+algo-one\n BTC -2,100 +30\n NVDA +900 -12\n\
+algo2\n ETH 3400C +400 n/a\n\
+Last trades ($):\n\
+algo2\n ETH 3400C 11m +400 @310.5\n\
+algo-one\n BTC 1h -2,100 @61,240\n NVDA 2d +900 @140.2\n\
+3h-30D realised; All with open.\n\
+algo-one: All from 16 Dec 04:33.\n\
+example: could not be read.";
+
+    #[test]
+    fn the_grid_with_the_short_periods_reads_as_the_old_one_did() {
+        let (old, new) = (parse(FULL).unwrap(), parse(SHORT).unwrap());
+        for (o, n) in old.algos.iter().zip(&new.algos) {
+            assert_eq!((&o.name, o.day, o.all, &o.positions), (&n.name, n.day, n.all, &n.positions));
+        }
+        assert_eq!((new.algos[0].day, new.algos[0].all), (Some(-120.0), Some(1400.0)));
+        assert_eq!(new.algos[0].from.as_deref(), Some("16 Dec 04:33"));
+        assert_eq!((old.algos[0].from.as_deref(), new.algos[1].from.as_deref()), (None, None));
+        assert_eq!((new.trade, new.unread), (old.trade, old.unread));
+        for said in every(SHORT) {
+            assert!(said.contains("Algo one") && said.contains("1k") && said.ends_with("Example could not be read."), "{said}");
+        }
+        let said = |text: &str| plan(text, &words(), &mut Rng::new(1)).unwrap().said;
+        assert!(!said(SHORT).differs_from(&said(FULL)), "the same figures, said the same");
+    }
+
+    /// The watcher's own update, as it writes one today, is read whole.
+    #[test]
+    fn the_watchers_update_is_read() {
+        use galata_watcher::algoupdate::{Book as Sent, Holding, Strategy};
+        use galata_watcher::client::AccountRef;
+        let d = |s: &str| s.parse::<rust_decimal::Decimal>().unwrap();
+        let account = AccountRef::new("paper", "p1");
+        let strategy = Strategy {
+            part: galata_watcher::algoupdate::Part::Paper,
+            account,
+            name: "algo1".into(),
+            windows: [Some(d("-4.6")), None, Some(d("120")), Some(d("-1234")), Some(d("98765"))],
+            from_us: Some(1_797_395_635_856_030),
+            holds: true,
+            holdings: vec![Holding { market: "BTC".into(), value: Some(d("-2100")), unrealised: Some(d("30")) }],
+        };
+        let sent = Sent { strategies: vec![strategy], zone: "UTC".into(), ..Sent::default() };
+        let text = galata_watcher::algoupdate::message("14:00", &sent, &Default::default(), 1_797_400_000_000).plain();
+        let book = parse(&text).unwrap_or_else(|e| panic!("{e:?}: {text}"));
+        assert_eq!(book.algos.len(), 1, "{text}");
+        let a = &book.algos[0];
+        assert_eq!((a.day, a.all, a.from.as_deref()), (Some(120.0), Some(99_000.0), Some("16 Dec 04:33")), "{text}");
+        assert_eq!(a.positions, [("BTC".to_string(), Some(-2100.0))]);
+    }
+
+    #[test]
+    fn a_start_line_must_name_an_algo_of_the_grid() {
+        let grid = "Algo book, 14:00\nPnL ($) 3h 6h 24h 30D All\nPaper +1 +2 +70 +70 +87\n algo1 +1 +2 +70 +70 +87\nNo open positions.\n3h-30D realised; All with open.";
+        assert!(parse(&format!("{grid}\nalgo1: All from 16 Dec 04:33.")).is_ok());
+        assert!(parse(&format!("{grid}\nalgo9: All from 16 Dec 04:33.")).is_err());
+        assert!(parse(&format!("{grid}\n algo1: All from 16 Dec 04:33.")).is_err());
+        assert!(parse(&format!("{grid}\nalgo1: All from .")).is_err());
+        // A row of the old width under the new heading is not one the rules know.
+        assert!(parse("Algo book, 14:00\nPnL ($) 3h 6h 24h 30D All\nPaper +70 +70 +87").is_err());
     }
 
     #[test]

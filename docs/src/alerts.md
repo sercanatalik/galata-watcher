@@ -360,12 +360,12 @@ no algo names is left out.
 
 ```text
 🤖 Algo book, 14:00
-PnL ($)  24h  30D  All
-Live    +120 +573 +610
- a1     +120 +573 +610
-Paper    +70  +70  +87
- a2     +100 +100 +104
- a3      -30  -30  -17
+PnL ($)  3h   6h  24h  30D  All
+Live    +20  +45 +120 +573 +610
+ a1     +20  +45 +120 +573 +610
+Paper    +0  +70  +70  +70  +87
+ a2      +0 +100 +100 +100 +104
+ a3      +0  -30  -30  -30  -17
 Positions ($)      Δ uPnL
 a1
  BTC          +12.0k +480
@@ -376,16 +376,24 @@ a2
  ETH 2h   -574 @1,451.2
 a1
  BTC 5h +2,000 @61,240
-24h/30D realised; All with open.
+3h-30D realised; All with open.
+a1: All from 16 Dec 04:33.
 ```
 
 - **PnL by strategy.** One row for each algo's strategy, as galata-markets'
   strategy drill-down states it for the account the algo trades on, over
-  24 hours, 30 days and all of its history. What else the drill-down states
+  3, 6 and 24 hours, 30 days and all of its history. What else the drill-down states
   for a shared real account, orders placed by hand and opening holdings, is
-  no algo's and is left out. 24h and 30D are realised, with fees and funding; only All holds the open
+  no algo's and is left out. 3h to 30D are realised, with fees and funding; only All holds the open
   positions' unrealised PnL as well. A paper account's All counts from its
-  last reset. A figure the drill-down does not state reads `n/a`.
+  last reset. A figure the drill-down does not state reads `n/a`, as do 3h
+  and 6h from a galata-markets that does not offer them. Figures are five
+  characters at most so that five periods fit a phone: whole dollars below
+  $1,000, then `+1.2k`, `+12k`, `+123k`, `+1.2M`.
+- **A strategy's PnL start.** A strategy given a start in galata-markets
+  (`add-strategy-pnl-start`) counts from it in every period, and a line
+  beneath the grid says when, in the digest's time zone:
+  `a1: All from 16 Dec 04:33.`
 - **Live and Paper** are each the sum of the algos' strategies on that
   side, one with no row included; `n/a` where a part is not stated. A side
   on which no algo has traded is left out.
