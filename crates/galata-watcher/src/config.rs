@@ -125,6 +125,10 @@ pub struct Config {
     /// (`add-algo-book-update`). On unless set to `false`.
     #[serde(default = "on")]
     pub algo_book: bool,
+    /// Algos the algo book leaves out, by name: the deployment's to choose.
+    /// None when left out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub algo_book_hide: Vec<String>,
     /// The ten-minute market update. On unless set to `false`; nothing
     /// is sent while the watchlist is empty. **The watchlist is the shared
     /// one**, read from galata-markets (`dynamic-watchlist-on-bus`); a
@@ -205,6 +209,7 @@ const TOP_KEYS: &[&str] = &[
     "pnl_summary",
     "options_digest",
     "algo_book",
+    "algo_book_hide",
     "market_update",
     "market_classes",
     // Accepted and ignored: an older galata-desk writes its watchlist here.
@@ -387,6 +392,17 @@ pub fn check(doc: &Value) -> Result<Checked, Vec<String>> {
         }
     };
 
+    let algo_book_hide = match obj.get("algo_book_hide") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(names)) if names.iter().all(|n| n.as_str().is_some_and(|n| !n.trim().is_empty())) => {
+            names.iter().filter_map(|n| n.as_str().map(|n| n.trim().to_string())).collect()
+        }
+        Some(_) => {
+            problems.push("`algo_book_hide`: must be a list of algo names".into());
+            Vec::new()
+        }
+    };
+
     let market_update = match obj.get("market_update") {
         None | Some(Value::Null) => true,
         Some(Value::Bool(b)) => *b,
@@ -487,6 +503,7 @@ pub fn check(doc: &Value) -> Result<Checked, Vec<String>> {
                 pnl_summary,
                 options_digest,
                 algo_book,
+                algo_book_hide,
                 market_update,
                 market_classes,
                 move_alerts,
@@ -811,6 +828,18 @@ mod tests {
         assert!(!check(&off).unwrap().config.options_digest);
         off["options_digest"] = json!("sometimes");
         assert_eq!(check(&off).unwrap_err(), ["`options_digest`: must be true or false"]);
+    }
+
+    #[test]
+    fn the_algo_book_hides_the_algos_named() {
+        let mut doc = json!({"telegram_chat": "1"});
+        assert!(check(&doc).unwrap().config.algo_book_hide.is_empty(), "none when left out");
+        doc["algo_book_hide"] = json!(["a1", " a2 "]);
+        assert_eq!(check(&doc).unwrap().config.algo_book_hide, ["a1", "a2"]);
+        for bad in [json!("a1"), json!([1]), json!([""])] {
+            doc["algo_book_hide"] = bad;
+            assert_eq!(check(&doc).unwrap_err(), ["`algo_book_hide`: must be a list of algo names"]);
+        }
     }
 
     #[test]

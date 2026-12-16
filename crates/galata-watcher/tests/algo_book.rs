@@ -28,9 +28,10 @@ fn strategy(name: &str, total: Option<&str>, exposure: Value) -> Value {
     json!({"strategy": name, "total": total, "exposure": exposure, "unvalued": [], "stale": false})
 }
 
-/// An account's drill-down for each period: `(strategy, [24h, 30d, all], exposure)`.
-fn periods(rows: &[(&str, [Option<&str>; 3], Value)]) -> BTreeMap<String, Vec<Value>> {
-    ["24h", "30d", "all"]
+/// An account's drill-down for each period: `(strategy, [3h, 6h, 24h, 30d,
+/// all], exposure)`.
+fn periods(rows: &[(&str, [Option<&str>; 5], Value)]) -> BTreeMap<String, Vec<Value>> {
+    ["3h", "6h", "24h", "30d", "all"]
         .iter()
         .enumerate()
         .map(|(i, p)| (p.to_string(), rows.iter().map(|(name, totals, exposure)| strategy(name, totals[i], exposure.clone())).collect()))
@@ -65,14 +66,14 @@ fn held() -> Shared {
         h.strategies.insert(
             "hyperliquid/shared".into(),
             periods(&[
-                ("a1", [Some("120"), Some("573.4"), Some("610")], btc.clone()),
-                ("hyperliquid", [Some("15"), Some("15"), Some("-40")], json!({"SOL": {"net": "-9000", "units": -150}})),
-                ("opening", [Some("0"), Some("0"), None], json!({"SOL": {"net": "9000", "units": 150}})),
+                ("a1", [Some("20"), Some("45"), Some("120"), Some("573.4"), Some("610")], btc.clone()),
+                ("hyperliquid", [Some("15"), Some("15"), Some("15"), Some("15"), Some("-40")], json!({"SOL": {"net": "-9000", "units": -150}})),
+                ("opening", [Some("0"), Some("0"), Some("0"), Some("0"), None], json!({"SOL": {"net": "9000", "units": 150}})),
             ]),
         );
-        h.strategies.insert("paper/p2".into(), periods(&[("a2", [Some("0"), Some("100"), Some("104")], eth.clone())]));
-        h.strategies.insert("paper/p3".into(), periods(&[("a3", [Some("0"), Some("-30"), Some("-17")], sol.clone())]));
-        h.strategies.insert("paper/alpha".into(), periods(&[("trend", [Some("999"), Some("999"), Some("999")], json!({}))]));
+        h.strategies.insert("paper/p2".into(), periods(&[("a2", [Some("0"), Some("0"), Some("0"), Some("100"), Some("104")], eth.clone())]));
+        h.strategies.insert("paper/p3".into(), periods(&[("a3", [Some("0"), Some("0"), Some("0"), Some("-30"), Some("-17")], sol.clone())]));
+        h.strategies.insert("paper/alpha".into(), periods(&[("trend", [Some("999"); 5], json!({}))]));
         h.instruments.insert("hyperliquid/shared/a1".into(), vec![json!({"ticker": "BTC", "size": "0.2", "exposure": btc, "unrealised": "480"})]);
         h.instruments.insert("paper/p2/a2".into(), vec![json!({"ticker": "ETH", "size": "-0.4", "exposure": eth, "unrealised": "3"})]);
         h.instruments.insert("paper/p3/a3".into(), vec![json!({"ticker": "SOL", "size": "15", "exposure": sol, "unrealised": "13"})]);
@@ -113,7 +114,7 @@ async fn due(m: &Markets, paths: &Paths, at: u64) -> Option<Outcome> {
 }
 
 #[tokio::test]
-async fn on_the_hour_one_update_states_live_and_paper_and_is_sent_once() {
+async fn on_the_hour_one_update_states_the_live_algos_and_is_sent_once() {
     let (held, _dir, paths, m) = setup(json!({})).await;
     let outcome = due(&m, &paths, NOW).await.expect("due");
     let a = outcome.alert.clone().expect("something to state");
@@ -122,27 +123,21 @@ async fn on_the_hour_one_update_states_live_and_paper_and_is_sent_once() {
     assert_eq!(
         a.text,
         "Algo book, 14:00\n\
-         PnL ($) 24h 30D All\n\
-         Live +120 +573 +610\n \
-         a1 +120 +573 +610\n\
-         Paper +0 +70 +87\n \
-         a2 +0 +100 +104\n \
-         a3 +0 -30 -17\n\
+         PnL ($) 3h 6h 24h 30D All\n\
+         Live +20 +45 +120 +573 +610\n \
+         a1 +20 +45 +120 +573 +610\n\
          Positions ($) Δ uPnL\n\
          a1\n \
          BTC +12.0k +480\n\
-         a2\n \
-         ETH -574 +3\n\
-         a3\n \
-         SOL +900 +13\n\
          Last trades ($):\n\
-         a2\n \
-         ETH 2h -580 @1,451\n\
          a1\n \
          BTC 5h +12.2k @61,240\n\
-         24h/30D realised; All with open."
+         3h-30D realised; All with open."
     );
     assert!(a.html.as_deref().unwrap().starts_with("🤖 <b>Algo book, 14:00</b>"));
+    // The algos' paper accounts are not the live book: never asked about.
+    assert_eq!(held.lock().unwrap().asked_of("/v1/strategies/paper/p2"), 0);
+    assert_eq!(held.lock().unwrap().asked_of("/v1/strategies/paper/p3"), 0);
     // The hand-traded paper account is no algo's: never asked about. Nor are
     // the hand's orders and the opening holding on the shared account: they
     // have no row, count in no total, and their instruments are not read.
@@ -191,7 +186,7 @@ async fn an_hour_with_nothing_to_state_is_recorded_and_sends_nothing() {
     {
         let mut h = quiet.lock().unwrap();
         for (account, name) in [("hyperliquid/shared", "a1"), ("paper/p2", "a2"), ("paper/p3", "a3")] {
-            h.strategies.insert(account.into(), periods(&[(name, [Some("0"), Some("40"), Some("40")], json!({}))]));
+            h.strategies.insert(account.into(), periods(&[(name, [Some("0"), Some("0"), Some("0"), Some("40"), Some("40")], json!({}))]));
         }
     }
     let (_held, _dir, paths, m) = setup_with(quiet, json!({})).await;
@@ -214,10 +209,9 @@ async fn an_hour_with_nothing_to_state_is_recorded_and_sends_nothing() {
 async fn an_account_that_cannot_be_read_is_named_and_the_rest_is_sent() {
     let (held, _dir, paths, m) = setup(json!({})).await;
     held.lock().unwrap().refused.push("/v1/strategies/hyperliquid/shared".into());
-    let a = due(&m, &paths, NOW).await.expect("due").alert.expect("the paper side is stated");
+    let a = due(&m, &paths, NOW).await.expect("due").alert.expect("the unreadable account is said");
     assert!(!a.text.contains("hyperliquid"), "the account is named by its alias: {}", a.text);
-    assert!(a.text.contains("\nLive n/a n/a n/a\nPaper +0 +70 +87\n a2 +0 +100 +104\n"), "{}", a.text);
-    assert!(a.text.ends_with("\nshared: could not be read."), "{}", a.text);
+    assert_eq!(a.text, "Algo book, 14:00\nPnL ($) 3h 6h 24h 30D All\nLive n/a n/a n/a n/a n/a\nNo open positions.\nshared: could not be read.");
     assert!(!a.text.contains("a1"), "{}", a.text);
 }
 
@@ -234,13 +228,46 @@ async fn a_registry_that_refuses_fails_the_ask_and_the_next_ask_sends_the_hour()
 }
 
 #[tokio::test]
-async fn a_disabled_algo_still_holding_is_stated_and_an_idle_one_is_not() {
-    let (held, _dir, paths, m) = setup(json!({})).await;
-    // `a2` closed out and made nothing today; `a3`, disabled, still holds.
-    held.lock().unwrap().strategies.insert("paper/p2".into(), periods(&[("a2", [Some("0"), Some("100"), Some("104")], json!({}))]));
+async fn an_algo_the_configuration_hides_is_left_out_and_a_disabled_one_holding_is_stated() {
+    let held = held();
+    {
+        let mut h = held.lock().unwrap();
+        // `a4`, disabled, still holds on the shared account.
+        h.algos.as_mut().unwrap().push(json!({"name": "a4", "alias": "p4", "enabled": false, "account": "hyperliquid/shared"}));
+        let sol = json!({"SOL": {"net": "900", "units": 15}});
+        h.strategies.insert(
+            "hyperliquid/shared".into(),
+            periods(&[
+                ("a1", [Some("20"), Some("45"), Some("120"), Some("573.4"), Some("610")], json!({"BTC": {"net": "12000", "units": 0.2}})),
+                ("a4", [Some("0"), Some("0"), Some("0"), Some("-30"), Some("-17")], sol.clone()),
+            ]),
+        );
+        h.instruments.insert("hyperliquid/shared/a4".into(), vec![json!({"ticker": "SOL", "size": "15", "exposure": sol, "unrealised": "13"})]);
+    }
+    let (held, _dir, paths, m) = setup_with(held, json!({"algo_book_hide": ["a1"]})).await;
     let a = due(&m, &paths, NOW).await.expect("due").alert.unwrap();
-    assert!(a.text.contains("\nPaper +0 +70 +87\n a3 +0 -30 -17\n"), "idle a2 has no row and still counts: {}", a.text);
-    assert!(a.text.contains("\na3\n SOL +900 +13\n"), "{}", a.text);
-    assert!(!a.text.contains("a2"), "no row, no positions, no trades: {}", a.text);
-    assert_eq!(held.lock().unwrap().asked_of("/v1/strategies/paper/p2/a2"), 0, "an idle strategy's fills are not read");
+    assert!(a.text.contains("\nLive +0 +0 +0 -30 -17\n a4 +0 +0 +0 -30 -17\n"), "hidden a1 counts in no total: {}", a.text);
+    assert!(a.text.contains("\na4\n SOL +900 +13\n"), "{}", a.text);
+    assert!(!a.text.contains("a1") && !a.text.contains("BTC"), "no row, no positions, no trades: {}", a.text);
+    assert_eq!(held.lock().unwrap().asked_of("/v1/strategies/hyperliquid/shared/a1"), 0, "a hidden algo is not read");
+}
+
+#[tokio::test]
+async fn a_strategys_start_is_said_and_a_markets_without_the_short_periods_reads_n_a() {
+    let held = held();
+    {
+        let mut h = held.lock().unwrap();
+        // `a1` counts from 2026-11-17 22:30 UTC: 07:30 on the 18th in Tokyo.
+        let periods = h.strategies.get_mut("hyperliquid/shared").unwrap();
+        for rows in periods.values_mut() {
+            rows[0]["pnl_from"] = json!(1_794_954_600_000_000i64);
+        }
+        // Served by a galata-markets from before 3h and 6h.
+        periods.remove("3h");
+        periods.remove("6h");
+    }
+    let (_held, _dir, paths, m) = setup_with(held, json!({})).await;
+    let a = due(&m, &paths, NOW).await.expect("due").alert.unwrap();
+    assert!(a.text.contains("\nLive n/a n/a +120 +573 +610\n a1 n/a n/a +120 +573 +610\n"), "{}", a.text);
+    assert!(a.text.ends_with("3h-30D realised; All with open.\na1: All from 18 Nov 07:30."), "{}", a.text);
 }

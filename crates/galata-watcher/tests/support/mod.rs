@@ -11,7 +11,7 @@
 //! | `GET /v1/candles?format=json` | [`Held::candles`]' bars inside `[from, to)` |
 //! | `GET /v1/algos` | [`Held::algos`], 404 when `None` |
 //! | `GET /v1/spot-pairs/{venue}` | [`Held::spot_pairs`]' answer for the venue, else 404 |
-//! | `GET /v1/strategies/{venue}/{alias}?period` | [`Held::strategies`]' answer for the period (`all` when none is asked), else 404 |
+//! | `GET /v1/strategies/{venue}/{alias}?period` | [`Held::strategies`]' answer for the period (`all` when none is asked); 400 for a period the account is not held for; else 404 |
 //! | `GET /v1/strategies/{venue}/{alias}/{strategy}` | [`Held::instruments`]' answer, else one with no instruments |
 //! | `GET /v1/strategies/{venue}/{alias}/{strategy}/fills` | [`Held::strategy_fills`]' rows inside `[from, to)` |
 //!
@@ -61,7 +61,7 @@ pub struct Held {
     pub reset: BTreeMap<String, i64>,
     /// venue → `/v1/spot-pairs/{venue}`'s answer.
     pub spot_pairs: BTreeMap<String, Value>,
-    /// `venue/alias` → period (`24h`, `30d`, `all`) → the drill-down's
+    /// `venue/alias` → period (`3h`, `6h`, `24h`, `30d`, `all`) → the drill-down's
     /// strategies, as `/v1/strategies/{venue}/{alias}` gives them.
     pub strategies: BTreeMap<String, BTreeMap<String, Vec<Value>>>,
     /// `venue/alias/strategy` → its instruments.
@@ -153,8 +153,12 @@ pub async fn serve(held: Shared) -> String {
                 let held = st.clone();
                 async move {
                     let period = q(&query, "period").unwrap_or_else(|| "all".into());
-                    match held.lock().unwrap().strategies.get(&format!("{venue}/{alias}")).and_then(|p| p.get(&period)).cloned() {
-                        Some(strategies) => axum::Json(json!({"venue": venue, "alias": alias, "period": period, "strategies": strategies})).into_response(),
+                    let periods = held.lock().unwrap().strategies.get(&format!("{venue}/{alias}")).cloned();
+                    match periods.as_ref().map(|p| p.get(&period).cloned()) {
+                        Some(Some(strategies)) => axum::Json(json!({"venue": venue, "alias": alias, "period": period, "strategies": strategies})).into_response(),
+                        // A period the account is not held for: one this
+                        // galata-markets does not offer.
+                        Some(None) => (StatusCode::BAD_REQUEST, format!("{period:?} is not a period\n")).into_response(),
                         None => (StatusCode::NOT_FOUND, format!("no account {venue}/{alias} is held\n")).into_response(),
                     }
                 }
