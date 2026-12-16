@@ -57,7 +57,9 @@ that passed while it was off is not sent later.
 
 **Algo book update.** `algo_book` switches the hourly algo book update in
 the `algos` topic on or off; it is on when left out. While it is off no
-update is sent, and an hour that passed while it was off is not sent later.
+update is sent, and an hour that passed while it was off is not sent later. `algo_book_hide` is a list of algo names the update leaves out, for a
+live algo that should not reach Telegram; none when left out. A hidden
+algo is not read and counts in no total.
 
 **Market update.** The markets the ten-minute update lists are the
 shared watchlist's Hyperliquid perpetuals, in its order, read from

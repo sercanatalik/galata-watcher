@@ -4,8 +4,12 @@
 //! paper accounts under `Paper`, then each strategy's open positions and the
 //! last trades.
 //!
-//! **One source for live and paper** (design D2): galata-markets' strategy
-//! drill-down, read at its three levels.
+//! **Live algos only.** The update covers the real accounts the algos trade
+//! on; an algo's paper account is left out, and so is any algo the
+//! configuration names in `algo_book_hide`. Telegram shows the live book.
+//!
+//! **One source** (design D2): galata-markets' strategy drill-down, read at
+//! its three levels.
 //!
 //! ```text
 //!   /v1/strategies/{venue}/{alias}?period=3h|6h|24h|30d|all   each strategy's total
@@ -182,10 +186,10 @@ impl Book {
     }
 }
 
-/// The accounts the algos trade on (design D3): each registered algo's,
-/// enabled or not, once each, real accounts first.
+/// The real accounts the algos trade on (design D3): each registered
+/// algo's, enabled or not, once each. An algo's paper account is not one.
 pub fn covered(listed: &[AlgoListed]) -> Vec<AccountRef> {
-    let mut accounts: Vec<AccountRef> = listed.iter().map(AlgoListed::account).collect();
+    let mut accounts: Vec<AccountRef> = listed.iter().map(AlgoListed::account).filter(|a| Part::of(a) == Part::Live).collect();
     accounts.sort_by(|a, b| (Part::of(a), a).cmp(&(Part::of(b), b)));
     accounts.dedup();
     accounts
@@ -469,7 +473,7 @@ pub async fn run(galata: &check::Markets, paths: &Paths, now_ms: u64) -> Result<
         return Ok(None);
     };
     let client = &galata.client()?;
-    let body = body(client, &slot.time, &config.digest.zone, now_ms).await?;
+    let body = body(client, &slot.time, &config.digest.zone, &config.algo_book_hide, now_ms).await?;
     let alert = body.map(|body| {
         Alert {
             id: format!("algo-book-{}", slot.id),
@@ -492,13 +496,15 @@ pub async fn run(galata: &check::Markets, paths: &Paths, now_ms: u64) -> Result<
 }
 
 /// The update as it is sent at `now_ms`, headed `time`, a start's time in
-/// `zone`: none where there is nothing to state.
-pub async fn body(client: &Client, time: &str, zone: &str, now_ms: u64) -> Result<Option<Message>, CheckError> {
-    let listed = match client.algos().await {
+/// `zone`, the algos named in `hide` left out: none where there is nothing
+/// to state.
+pub async fn body(client: &Client, time: &str, zone: &str, hide: &[String], now_ms: u64) -> Result<Option<Message>, CheckError> {
+    let mut listed = match client.algos().await {
         Ok(listed) => listed,
         Err(ClientError::Refused { status: 404, .. }) => Vec::new(),
         Err(e) => return Err(e.into()),
     };
+    listed.retain(|a| !hide.contains(&a.name));
     let book = read(client, &listed, zone, now_ms).await;
     if !book.says_something() {
         return Ok(None);
@@ -586,15 +592,15 @@ mod tests {
     }
 
     #[test]
-    fn the_accounts_the_algos_trade_on_are_covered_once_each_live_first() {
+    fn only_the_real_accounts_the_algos_trade_on_are_covered_once_each() {
         let listed = [
             algo("a2", "p2", None),
             algo("a1", "p1", Some("hyperliquid/shared")),
             algo("a4", "p4", Some("hyperliquid/shared")),
             algo("a3", "p3", Some("paper/p3")),
         ];
-        // `paper/alpha`, traded from the desk, is named by no algo.
-        assert_eq!(covered(&listed), [live(), paper("p2"), paper("p3")]);
+        // Paper accounts are not covered: Telegram shows live algos only.
+        assert_eq!(covered(&listed), [live()]);
         assert!(covered(&[]).is_empty());
     }
 
