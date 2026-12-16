@@ -52,6 +52,12 @@ enum Section {
     Trades,
 }
 
+/// Whether `grid`, an algo's name as the grid writes it, is `full`: the grid
+/// cuts a long name to fit the phone, ending it `…`.
+fn same(grid: &str, full: &str) -> bool {
+    grid == full || grid.strip_suffix('…').is_some_and(|cut| !cut.is_empty() && full.starts_with(cut))
+}
+
 fn value(cell: &str) -> Result<Option<f64>, ()> {
     if cell == "n/a" { Ok(None) } else { say::amount(cell).map(Some).ok_or(()) }
 }
@@ -98,7 +104,8 @@ pub fn parse(text: &str) -> Result<Book, Unrecognised> {
             if indented || name.trim().is_empty() || when.trim().is_empty() {
                 return Err(bad(line));
             }
-            let algo = out.algos.iter_mut().find(|a| a.name == name).ok_or_else(|| bad(line))?;
+            let algo = out.algos.iter_mut().find(|a| same(&a.name, name)).ok_or_else(|| bad(line))?;
+            algo.name = name.to_string();
             algo.from = Some(when.to_string());
             (section, under) = (Section::None, None);
             continue;
@@ -138,7 +145,8 @@ pub fn parse(text: &str) -> Result<Book, Unrecognised> {
                 let (name, values) = cells.split_at(cells.len() - 2);
                 let size = value(values[0]).map_err(|_| bad(line))?;
                 value(values[1]).map_err(|_| bad(line))?;
-                let held = out.algos.iter_mut().find(|a| a.name == algo).ok_or_else(|| bad(line))?;
+                let held = out.algos.iter_mut().find(|a| same(&a.name, algo)).ok_or_else(|| bad(line))?;
+                held.name = algo.to_string();
                 held.positions.push((name.join(" "), size));
             }
             Section::Trades => {
@@ -394,6 +402,24 @@ example: could not be read.";
         let a = &book.algos[0];
         assert_eq!((a.day, a.all, a.from.as_deref()), (Some(120.0), Some(99_000.0), Some("16 Dec 04:33")), "{text}");
         assert_eq!(a.positions, [("BTC".to_string(), Some(-2100.0))]);
+    }
+
+    /// The 09:00 update of 2026-12-16 in shape, names and figures invented:
+    /// the grid cut a long name that the positions write whole.
+    #[test]
+    fn a_name_the_grid_cut_is_the_one_its_positions_write_whole() {
+        let text = "Algo book, 09:00\nPnL ($) 3h 6h 24h 30D All\nLive +33 +52 +52 +57 n/a\n algo-with-a-l… +0 +0 +0 +5 n/a\n algo1 +33 +52 +52 +52 +14\n\
+Positions ($) Δ uPnL\nalgo-with-a-long-name\n ETH 1400P n/a n/a\n ETH +6 +0\nalgo1\n BTC +1,039 +0\n\
+3h-30D realised; All with open.\nalgo1: All from 16 Dec 04:33.";
+        let book = parse(text).unwrap();
+        assert_eq!(book.algos[0].name, "algo-with-a-long-name");
+        assert_eq!(book.algos[0].positions.len(), 2);
+        for said in every(text) {
+            assert!(said.contains("Algo with a long name") && !said.contains('…'), "{said}");
+        }
+        // A cut that names no algo, or two names cut alike, still match only by prefix.
+        assert!(parse(&text.replace("algo-with-a-long-name\n", "other-algo\n")).is_err());
+        assert!(!same("…", "x") && same("ab…", "abc") && !same("ab…", "xab"));
     }
 
     #[test]
