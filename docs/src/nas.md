@@ -55,3 +55,10 @@ docker compose exec lane cereyan runs ls
 
 **Updating.** Run `git pull && docker compose up -d --build`. The data volume
 keeps the configuration, cursors and alert history across rebuilds.
+
+**From cereyan 3 to 4.** An image built before the lane moved to cereyan 4
+kept the scheduler's store in `/data/cereyan`. The new one starts a store in
+`/data/cereyan-4`, because cereyan 4 does not open an older one. Run history
+starts again; the configuration, cursors and alert history are not in it and
+carry on. Once the new lane has run for a while, the old folder can be
+deleted from the volume.

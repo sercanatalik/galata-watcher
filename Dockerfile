@@ -34,7 +34,9 @@ COPY lane/lane.toml lane/cereyan.toml ./
 COPY lane/flows ./flows
 COPY --from=build /out/ /usr/local/bin/
 
-ENV CEREYAN_HOME=/data/cereyan \
+# cereyan 4 does not open a store written by 3.x, so it has a folder of its own;
+# /data/cereyan, where there is one, is the 3.x run history. No flow reads it.
+ENV CEREYAN_HOME=/data/cereyan-4 \
     PATH=/app/lane/.venv/bin:$PATH
 USER watcher
 # The lane. The API service in compose.yaml runs the same image with its

@@ -110,6 +110,13 @@ would start in.
 **Updating.** Run `git pull && launchd/install.sh`. The image is rebuilt and
 the agents restart on it. `var/` is kept.
 
+**From cereyan 3 to 4.** An image built before the lane moved to cereyan 4
+kept the scheduler's store in `var/data/cereyan`. The new one starts a store in
+`var/data/cereyan-4`, because cereyan 4 does not open an older one. Run history
+starts again; the configuration, cursors and alert history are not in it and
+carry on. Once the new lane has run for a while, the old folder can be
+deleted.
+
 **Replacing a secret.** Overwrite the file, then restart its agent:
 `launchctl kickstart -k gui/$(id -u)/com.galata.watcher.lane` (or `.api`).
 

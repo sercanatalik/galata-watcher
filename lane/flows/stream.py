@@ -6,7 +6,9 @@ near-liquidation alert as its event arrives (move-watcher-onto-markets,
 design D1). This flow emits each one as ``account.<kind>`` the moment it is
 printed, through the same rule as every alert, and acknowledges the
 binary's marks so it saves its place only once the lane holds what came
-before.
+before. ``wait=True`` is what makes that so: the emit returns once the server
+has stored the alert, and raises when it cannot say so. The run then fails
+with the mark unacknowledged, and the next one is given the alert again.
 
 **One run lasts as long as the stream.** The schedule is a restart: due
 every minute, skipped while a run is still going, so a binary that stops is
@@ -39,7 +41,7 @@ def watch_the_stream() -> str:
 
     def alert(a: dict) -> None:
         nonlocal sent
-        emit_event(f"account.{a['kind']}", a)
+        emit_event(f"account.{a['kind']}", a, wait=True)
         sent += 1
 
     said = _runner.follow("galata-watcher-stream", [], alert)

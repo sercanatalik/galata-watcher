@@ -56,6 +56,26 @@ def every_alert_is_sent_as_it_is_printed_and_each_mark_acknowledged_after_it(too
     assert acks(tools) == [(1, 1), (2, 2)]
 
 
+def an_alert_the_server_may_not_hold_is_not_acknowledged(tools, monkeypatch):
+    from cereyan import CereyanError
+    from flows import stream
+
+    emit = stream.emit_event
+
+    def second_is_not_confirmed(name, payload, *, wait=False):
+        assert wait, "an emit that does not wait returns before the alert is stored"
+        if name == "account.liquidation":
+            raise CereyanError("could not confirm")
+        emit(name, payload, wait=wait)
+
+    monkeypatch.setattr(stream, "emit_event", second_is_not_confirmed)
+    stand_in(tools, 0)
+    with pytest.raises(CereyanError):
+        watch_the_stream()
+    # The first alert's mark came back; the second's read an end of input.
+    assert [line.strip() for line in (tools.bin / "stream.acks").read_text().splitlines()] == ["1 1", "1"]
+
+
 def the_stream_is_pointed_at_the_data_volume_with_a_built_environment(tools, monkeypatch):
     monkeypatch.setenv("TELEGRAM_TOKEN", "should-not-travel")
     stand_in(tools, 0)
